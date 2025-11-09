@@ -1,0 +1,7 @@
+/* Tailwind CSS directives */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* 기존 스타일 임포트 - Netflix 스타일 */
+@import '../../style.css';

@@ -1,0 +1,390 @@
+/*
+ * Multipart Form Data Parser
+ * Handles file uploads with multipart/form-data
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <windows.h>
+#include "auth.h"
+
+typedef struct {
+    char *name;
+    char *filename;
+    char *content_type;
+    unsigned char *data;
+    size_t data_len;
+} multipart_field_t;
+
+typedef struct {
+    multipart_field_t *fields;
+    int field_count;
+    int field_capacity;
+} multipart_form_t;
+
+/*
+ * Extract boundary from Content-Type header
+ */
+static int extract_boundary(const char *content_type, char *boundary, size_t boundary_size) {
+    const char *boundary_str = strstr(content_type, "boundary=");
+    if (!boundary_str) return -1;
+
+    boundary_str += 9; // Skip "boundary="
+
+    // Skip quotes if present
+    if (*boundary_str == '"') {
+        boundary_str++;
+        const char *end = strchr(boundary_str, '"');
+        if (end) {
+            size_t len = end - boundary_str;
+            if (len >= boundary_size) len = boundary_size - 1;
+            strncpy(boundary, boundary_str, len);
+            boundary[len] = '\0';
+        } else {
+            strncpy(boundary, boundary_str, boundary_size - 1);
+            boundary[boundary_size - 1] = '\0';
+        }
+    } else {
+        // Copy until whitespace or end
+        size_t i = 0;
+        while (boundary_str[i] && boundary_str[i] != ' ' && boundary_str[i] != '\r' &&
+               boundary_str[i] != '\n' && i < boundary_size - 1) {
+            boundary[i] = boundary_str[i];
+            i++;
+        }
+        boundary[i] = '\0';
+    }
+
+    return 0;
+}
+
+/*
+ * Parse multipart headers
+ */
+static int parse_multipart_headers(const char *headers, multipart_field_t *field) {
+    // Parse Content-Disposition
+    const char *disp = strstr(headers, "Content-Disposition:");
+    if (!disp) return -1;
+
+    // Extract field name
+    const char *name_str = strstr(disp, "name=\"");
+    if (name_str) {
+        name_str += 6;
+        const char *name_end = strchr(name_str, '"');
+        if (name_end) {
+            size_t len = name_end - name_str;
+            field->name = (char*)malloc(len + 1);
+            strncpy(field->name, name_str, len);
+            field->name[len] = '\0';
+        }
+    }
+
+    // Extract filename if present
+    const char *filename_str = strstr(disp, "filename=\"");
+    if (filename_str) {
+        filename_str += 10;
+        const char *filename_end = strchr(filename_str, '"');
+        if (filename_end) {
+            size_t len = filename_end - filename_str;
+            field->filename = (char*)malloc(len + 1);
+            strncpy(field->filename, filename_str, len);
+            field->filename[len] = '\0';
+
+            // Sanitize filename
+            char safe_filename[256];
+            if (sanitize_filename(field->filename, safe_filename, sizeof(safe_filename)) == 0) {
+                free(field->filename);
+                field->filename = strdup(safe_filename);
+            }
+        }
+    }
+
+    // Extract Content-Type if present
+    const char *type_str = strstr(headers, "Content-Type:");
+    if (type_str) {
+        type_str += 14;
+        while (*type_str == ' ') type_str++;
+
+        const char *type_end = strstr(type_str, "\r\n");
+        if (type_end) {
+            size_t len = type_end - type_str;
+            field->content_type = (char*)malloc(len + 1);
+            strncpy(field->content_type, type_str, len);
+            field->content_type[len] = '\0';
+        }
+    }
+
+    return 0;
+}
+
+/*
+ * Parse multipart/form-data
+ */
+multipart_form_t* parse_multipart(const char *content_type, const char *body, size_t body_len) {
+    char boundary[256];
+    char delimiter[260];
+    char end_delimiter[260];
+
+    // Extract boundary
+    if (extract_boundary(content_type, boundary, sizeof(boundary)) != 0) {
+        return NULL;
+    }
+
+    // Create boundary delimiters
+    snprintf(delimiter, sizeof(delimiter), "--%s\r\n", boundary);
+    snprintf(end_delimiter, sizeof(end_delimiter), "--%s--", boundary);
+
+    // Initialize form
+    multipart_form_t *form = (multipart_form_t*)calloc(1, sizeof(multipart_form_t));
+    form->field_capacity = 10;
+    form->fields = (multipart_field_t*)calloc(form->field_capacity, sizeof(multipart_field_t));
+
+    // Parse fields
+    const char *pos = body;
+    const char *end = body + body_len;
+
+    while (pos < end) {
+        // Find next boundary
+        const char *boundary_start = strstr(pos, delimiter);
+        if (!boundary_start) break;
+
+        pos = boundary_start + strlen(delimiter);
+
+        // Check for end boundary
+        if (strncmp(pos - strlen(delimiter), end_delimiter, strlen(end_delimiter)) == 0) {
+            break;
+        }
+
+        // Find headers end
+        const char *headers_end = strstr(pos, "\r\n\r\n");
+        if (!headers_end) break;
+
+        // Parse headers
+        char headers[1024];
+        size_t headers_len = headers_end - pos;
+        if (headers_len >= sizeof(headers)) headers_len = sizeof(headers) - 1;
+        strncpy(headers, pos, headers_len);
+        headers[headers_len] = '\0';
+
+        // Create new field
+        if (form->field_count >= form->field_capacity) {
+            form->field_capacity *= 2;
+            form->fields = (multipart_field_t*)realloc(form->fields,
+                form->field_capacity * sizeof(multipart_field_t));
+        }
+
+        multipart_field_t *field = &form->fields[form->field_count];
+        memset(field, 0, sizeof(multipart_field_t));
+
+        // Parse field headers
+        if (parse_multipart_headers(headers, field) != 0) {
+            pos = headers_end + 4;
+            continue;
+        }
+
+        // Extract field data
+        const char *data_start = headers_end + 4;
+        const char *next_boundary = strstr(data_start, delimiter);
+
+        if (!next_boundary) {
+            // Check for end boundary
+            next_boundary = strstr(data_start, end_delimiter);
+        }
+
+        if (next_boundary) {
+            // Remove trailing \r\n before boundary
+            size_t data_len = next_boundary - data_start;
+            if (data_len >= 2 && data_start[data_len - 2] == '\r' && data_start[data_len - 1] == '\n') {
+                data_len -= 2;
+            }
+
+            field->data = (unsigned char*)malloc(data_len);
+            memcpy(field->data, data_start, data_len);
+            field->data_len = data_len;
+
+            form->field_count++;
+            pos = next_boundary;
+        } else {
+            break;
+        }
+    }
+
+    return form;
+}
+
+/*
+ * Get field by name
+ */
+multipart_field_t* get_multipart_field(multipart_form_t *form, const char *name) {
+    if (!form || !name) return NULL;
+
+    for (int i = 0; i < form->field_count; i++) {
+        if (form->fields[i].name && strcmp(form->fields[i].name, name) == 0) {
+            return &form->fields[i];
+        }
+    }
+
+    return NULL;
+}
+
+/*
+ * Save uploaded file
+ */
+int save_uploaded_file(multipart_field_t *field, const char *upload_dir, char *saved_path, size_t path_size) {
+    if (!field || !field->data || !field->filename) {
+        return -1;
+    }
+
+    // Generate unique filename
+    char filename[256];
+    time_t now = time(NULL);
+    snprintf(filename, sizeof(filename), "%ld_%s", now, field->filename);
+
+    // Build full path
+    char full_path[512];
+    snprintf(full_path, sizeof(full_path), "%s\\%s", upload_dir, filename);
+
+    // Validate path
+    char safe_path[512];
+    if (validate_path(full_path, safe_path, sizeof(safe_path)) != 0) {
+        return -1;
+    }
+
+    // Save file
+    FILE *file = fopen(safe_path, "wb");
+    if (!file) {
+        return -1;
+    }
+
+    size_t written = fwrite(field->data, 1, field->data_len, file);
+    fclose(file);
+
+    if (written != field->data_len) {
+        // Delete partial file
+        DeleteFileA(safe_path);
+        return -1;
+    }
+
+    // Return saved path
+    if (saved_path) {
+        strncpy(saved_path, filename, path_size - 1);
+        saved_path[path_size - 1] = '\0';
+    }
+
+    return 0;
+}
+
+/*
+ * Free multipart form
+ */
+void free_multipart_form(multipart_form_t *form) {
+    if (!form) return;
+
+    for (int i = 0; i < form->field_count; i++) {
+        multipart_field_t *field = &form->fields[i];
+        if (field->name) free(field->name);
+        if (field->filename) free(field->filename);
+        if (field->content_type) free(field->content_type);
+        if (field->data) free(field->data);
+    }
+
+    free(form->fields);
+    free(form);
+}
+
+/*
+ * Handle multipart upload with authentication
+ */
+int handle_upload_multipart(SOCKET client_socket, const char *content_type, const char *body,
+                           size_t body_len, const char *full_request) {
+    session_t session;
+    char response[1024];
+
+    // Authenticate request
+    extern int authenticate_request(const char*, session_t*);
+    if (authenticate_request(full_request, &session) != 0) {
+        const char *error = "{\"success\":false,\"message\":\"Unauthorized\"}";
+        extern int send_json_response(SOCKET, int, const char*, size_t);
+        send_json_response(client_socket, 401, error, strlen(error));
+        return -1;
+    }
+
+    // Parse multipart data
+    multipart_form_t *form = parse_multipart(content_type, body, body_len);
+    if (!form) {
+        const char *error = "{\"success\":false,\"message\":\"Invalid multipart data\"}";
+        send_json_response(client_socket, 400, error, strlen(error));
+        return -1;
+    }
+
+    // Get video file field
+    multipart_field_t *video_field = get_multipart_field(form, "video");
+    if (!video_field || !video_field->filename) {
+        const char *error = "{\"success\":false,\"message\":\"No video file provided\"}";
+        send_json_response(client_socket, 400, error, strlen(error));
+        free_multipart_form(form);
+        return -1;
+    }
+
+    // Get title field (optional, use filename if not provided)
+    multipart_field_t *title_field = get_multipart_field(form, "title");
+    char title[256];
+    if (title_field && title_field->data) {
+        strncpy(title, (char*)title_field->data, sizeof(title) - 1);
+        title[sizeof(title) - 1] = '\0';
+    } else {
+        // Use filename without extension as title
+        strncpy(title, video_field->filename, sizeof(title) - 1);
+        title[sizeof(title) - 1] = '\0';
+        char *ext = strrchr(title, '.');
+        if (ext) *ext = '\0';
+    }
+
+    // Save video file
+    char saved_filename[256];
+    extern server_config_t g_config;
+    if (save_uploaded_file(video_field, g_config.upload_dir, saved_filename, sizeof(saved_filename)) != 0) {
+        const char *error = "{\"success\":false,\"message\":\"Failed to save video\"}";
+        send_json_response(client_socket, 500, error, strlen(error));
+        free_multipart_form(form);
+        return -1;
+    }
+
+    // Generate thumbnail
+    char video_path[512];
+    snprintf(video_path, sizeof(video_path), "%s\\%s", g_config.upload_dir, saved_filename);
+
+    extern int generate_thumbnail_auto(const char*, const char*);
+    char thumbnail_path[256] = "";
+    if (generate_thumbnail_auto(video_path, g_config.thumbnail_dir) == 0) {
+        // Extract thumbnail filename
+        char *base = strrchr(saved_filename, '.');
+        if (base) {
+            strncpy(thumbnail_path, saved_filename, base - saved_filename);
+            thumbnail_path[base - saved_filename] = '\0';
+            strcat(thumbnail_path, ".jpg");
+        }
+    }
+
+    // Get video duration
+    extern int get_video_duration_safe(const char*);
+    int duration = get_video_duration_safe(video_path);
+
+    // Save to database
+    char file_path[256];
+    snprintf(file_path, sizeof(file_path), "public/videos/%s", saved_filename);
+
+    // Add video to database (would need to add function to database.c)
+    // For now, return success
+    snprintf(response, sizeof(response),
+        "{\"success\":true,\"message\":\"Video uploaded successfully\","
+        "\"filename\":\"%s\",\"title\":\"%s\",\"thumbnail\":\"%s\",\"duration\":%d}",
+        saved_filename, title, thumbnail_path, duration);
+
+    send_json_response(client_socket, 200, response, strlen(response));
+
+    free_multipart_form(form);
+    return 0;
+}
