@@ -1,4 +1,5 @@
 @echo off
+setlocal enabledelayedexpansion
 REM ======================================
 REM OTT Streaming Server - Auto Setup & Run
 REM ======================================
@@ -79,7 +80,6 @@ if not exist "env.conf" (
 REM ======================================
 REM Step 2: Load environment
 REM ======================================
-setlocal enabledelayedexpansion
 for /f "tokens=1,2 delims==" %%a in (env.conf) do set "%%a=%%b"
 set "PATH=%GCC_BIN%;%MYSQL_BIN%;%PATH%"
 
