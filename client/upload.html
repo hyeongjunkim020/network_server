@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>OTT Streaming - Video Upload</title>
+    <link rel="stylesheet" href="style.css">
+    <style>
+        .upload-container {
+            max-width: 800px;
+            margin: 40px auto;
+            background: rgba(20, 20, 20, 0.95);
+            border-radius: 8px;
+            padding: 40px;
+        }
+
+        .upload-container h2 {
+            color: var(--netflix-red);
+            margin-bottom: 30px;
+            text-align: center;
+        }
+
+        .drop-zone {
+            border: 3px dashed var(--netflix-red);
+            border-radius: 8px;
+            padding: 60px 20px;
+            text-align: center;
+            background: rgba(30, 30, 30, 0.5);
+            cursor: pointer;
+            transition: all 0.3s ease;
+            margin-bottom: 30px;
+        }
+
+        .drop-zone.dragover {
+            background: rgba(229, 9, 20, 0.1);
+            border-color: #ff6b6b;
+        }
+
+        .drop-zone-icon {
+            font-size: 4rem;
+            margin-bottom: 20px;
+        }
+
+        .drop-zone-text {
+            color: #999;
+            font-size: 1.1rem;
+        }
+
+        .drop-zone-text strong {
+            color: var(--netflix-red);
+        }
+
+        .file-input {
+            display: none;
+        }
+
+        .file-list {
+            margin-top: 30px;
+        }
+
+        .file-item {
+            display: flex;
+            align-items: center;
+            padding: 15px;
+            margin: 10px 0;
+            background: rgba(30, 30, 30, 0.8);
+            border-radius: 6px;
+            border: 1px solid #333;
+        }
+
+        .file-icon {
+            font-size: 2rem;
+            margin-right: 15px;
+        }
+
+        .file-details {
+            flex: 1;
+        }
+
+        .file-name {
+            color: white;
+            font-weight: 500;
+            margin-bottom: 5px;
+        }
+
+        .file-size {
+            color: #999;
+            font-size: 0.9rem;
+        }
+
+        .file-progress {
+            flex: 1;
+            height: 6px;
+            background: #333;
+            border-radius: 3px;
+            overflow: hidden;
+            margin: 0 15px;
+        }
+
+        .file-progress-bar {
+            height: 100%;
+            background: var(--netflix-red);
+            transition: width 0.3s ease;
+        }
+
+        .file-status {
+            color: var(--netflix-red);
+            font-weight: 500;
+            min-width: 80px;
+            text-align: right;
+        }
+
+        .file-remove {
+            background: none;
+            border: none;
+            color: #999;
+            cursor: pointer;
+            font-size: 1.5rem;
+            padding: 0 10px;
+            transition: color 0.3s ease;
+        }
+
+        .file-remove:hover {
+            color: var(--netflix-red);
+        }
+
+        .upload-actions {
+            display: flex;
+            gap: 15px;
+            margin-top: 30px;
+        }
+
+        .upload-actions button {
+            flex: 1;
+        }
+
+        .info-section {
+            background: rgba(229, 9, 20, 0.1);
+            border: 1px solid var(--netflix-red);
+            border-radius: 6px;
+            padding: 20px;
+            margin-bottom: 30px;
+        }
+
+        .info-section h3 {
+            color: var(--netflix-red);
+            margin-top: 0;
+            margin-bottom: 15px;
+        }
+
+        .info-section ul {
+            color: #ccc;
+            margin: 0;
+            padding-left: 20px;
+        }
+
+        .info-section li {
+            margin: 8px 0;
+        }
+    </style>
+</head>
+<body>
+    <nav class="navbar">
+        <div class="nav-container">
+            <h1>OTT Streaming - Upload</h1>
+            <div class="nav-user">
+                <a href="videos.html" class="btn-secondary">Back to Videos</a>
+                <button onclick="logout()" class="btn-secondary">Logout</button>
+            </div>
+        </div>
+    </nav>
+
+    <div class="container">
+        <div class="upload-container">
+            <h2>동영상 업로드</h2>
+
+            <div class="info-section">
+                <h3>📋 업로드 안내</h3>
+                <ul>
+                    <li>지원 형식: MP4, AVI, MKV, MOV</li>
+                    <li>최대 파일 크기: 2GB</li>
+                    <li>여러 파일을 한번에 선택하거나 드래그 앤 드롭할 수 있습니다</li>
+                    <li>YouTube 링크를 입력하면 자동으로 다운로드하여 업로드합니다</li>
+                </ul>
+            </div>
+
+            <!-- YouTube Link Input -->
+            <div class="info-section" style="margin-bottom: 20px;">
+                <h3>🎥 YouTube 링크로 업로드</h3>
+                <div style="display: flex; gap: 10px; align-items: center;">
+                    <input type="text"
+                           id="youtubeUrl"
+                           placeholder="YouTube 링크를 입력하세요 (예: https://www.youtube.com/watch?v=...)"
+                           style="flex: 1; padding: 12px; border-radius: 5px; border: 1px solid #444; background: rgba(30,30,30,0.8); color: white; font-size: 1rem;">
+                    <button onclick="downloadYouTube()"
+                            class="btn-primary"
+                            style="padding: 12px 24px; white-space: nowrap;">
+                        다운로드 & 업로드
+                    </button>
+                </div>
+                <p style="color: #999; font-size: 0.9rem; margin-top: 10px;">
+                    ⚠ YouTube 다운로드는 서버에서 처리됩니다. 영상 길이에 따라 시간이 걸릴 수 있습니다.
+                </p>
+            </div>
+
+            <div style="text-align: center; margin: 20px 0; color: #666; font-size: 1.2rem;">
+                또는
+            </div>
+
+            <div class="drop-zone" id="dropZone">
+                <div class="drop-zone-icon">🎬</div>
+                <div class="drop-zone-text">
+                    <strong>파일을 드래그하거나 클릭하여 선택</strong><br>
+                    MP4, AVI, MKV, MOV 파일을 업로드할 수 있습니다
+                </div>
+            </div>
+
+            <input type="file" id="fileInput" class="file-input" multiple accept="video/*">
+
+            <div class="file-list" id="fileList"></div>
+
+            <div class="upload-actions">
+                <button onclick="clearFiles()" class="btn-secondary" id="clearBtn" style="display: none;">
+                    모두 제거
+                </button>
+                <button onclick="uploadFiles()" class="btn-primary" id="uploadBtn" style="display: none;">
+                    업로드 시작
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script src="upload.js"></script>
+</body>
+</html>
