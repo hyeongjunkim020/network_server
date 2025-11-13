@@ -118,6 +118,17 @@ int main(int argc, char *argv[]) {
     platform_create_directory(g_config.thumbnail_dir);
     platform_create_directory("../logs");
 
+    // 기존 영상 파일 스캔 및 DB 등록
+    printf("[초기화] 기존 영상 파일 스캔 중...\n");
+    int videos_found = scan_and_register_videos(g_config.upload_dir, g_config.thumbnail_dir);
+    if (videos_found > 0) {
+        printf("[초기화] %d개의 새 영상이 데이터베이스에 등록되었습니다.\n", videos_found);
+    } else if (videos_found == 0) {
+        printf("[초기화] 새로 등록할 영상이 없습니다.\n");
+    } else {
+        printf("[경고] 영상 스캔 중 오류가 발생했습니다.\n");
+    }
+
     // 서버 설정 표시
     printf("\n[설정]\n");
     printf("  포트: %d\n", port);

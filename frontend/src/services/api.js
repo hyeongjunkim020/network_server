@@ -45,6 +45,7 @@ export const videoAPI = {
 
   // 특정 비디오 정보 조회
   getVideoInfo: (id) => api.post('/api/video/info', { video_id: id }),
+  getVideo: (id) => api.post('/api/video/info', { video_id: id }), // getVideoInfo 별칭
 
   // 비디오 제목 변경
   renameVideo: (id, title) => api.put('/api/video/rename', { video_id: id, title }),

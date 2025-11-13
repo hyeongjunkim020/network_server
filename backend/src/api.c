@@ -18,6 +18,17 @@
 #include "thumbnail.h"
 #include "config.h"
 
+// 관리자 핸들러 함수 선언
+int handle_admin_get_users_secure(socket_t client_socket, const char *request);
+int handle_admin_add_user_secure(socket_t client_socket, const char *body, const char *request);
+int handle_admin_delete_user_secure(socket_t client_socket, const char *user_id_str, const char *request);
+int handle_admin_update_user_admin_secure(socket_t client_socket, const char *user_id_str, const char *body, const char *request);
+int handle_admin_reset_password_secure(socket_t client_socket, const char *user_id_str, const char *body, const char *request);
+int handle_admin_get_videos_secure(socket_t client_socket, const char *request);
+int handle_admin_delete_video_secure(socket_t client_socket, const char *video_id_str, const char *request);
+int handle_admin_scan_videos_secure(socket_t client_socket, const char *request);
+int handle_admin_stats_secure(socket_t client_socket, const char *request);
+
 /*
  * HTTP 요청에서 Authorization 헤더 추출
  */
@@ -547,6 +558,81 @@ int handle_api_request_secure(socket_t client_socket, const char *path, const ch
         return handle_upload_secure(client_socket, body, content_length, full_request);
     }
 
+    // ============================================
+    // 관리자 API 엔드포인트 라우팅
+    // ============================================
+
+    // 관리자 - 사용자 관리
+    if (strcmp(path, "/api/admin/users") == 0 && strcmp(method, "GET") == 0) {
+        return handle_admin_get_users_secure(client_socket, full_request);
+    }
+
+    if (strcmp(path, "/api/admin/users") == 0 && strcmp(method, "POST") == 0) {
+        return handle_admin_add_user_secure(client_socket, body, full_request);
+    }
+
+    // /api/admin/users/:id 패턴 처리
+    if (strncmp(path, "/api/admin/users/", 17) == 0) {
+        const char *user_id = path + 17;  // "/api/admin/users/" 건너뛰기
+
+        if (strcmp(method, "DELETE") == 0) {
+            return handle_admin_delete_user_secure(client_socket, user_id, full_request);
+        }
+
+        // /api/admin/users/:id/admin 처리
+        const char *rest = strchr(user_id, '/');
+        if (rest && strcmp(rest, "/admin") == 0) {
+            char id_str[32];
+            size_t id_len = rest - user_id;
+            if (id_len < sizeof(id_str)) {
+                strncpy(id_str, user_id, id_len);
+                id_str[id_len] = '\0';
+
+                if (strcmp(method, "PUT") == 0) {
+                    return handle_admin_update_user_admin_secure(client_socket, id_str, body, full_request);
+                }
+            }
+        }
+
+        // /api/admin/users/:id/password 처리
+        if (rest && strcmp(rest, "/password") == 0) {
+            char id_str[32];
+            size_t id_len = rest - user_id;
+            if (id_len < sizeof(id_str)) {
+                strncpy(id_str, user_id, id_len);
+                id_str[id_len] = '\0';
+
+                if (strcmp(method, "PUT") == 0) {
+                    return handle_admin_reset_password_secure(client_socket, id_str, body, full_request);
+                }
+            }
+        }
+    }
+
+    // 관리자 - 영상 관리
+    if (strcmp(path, "/api/admin/videos") == 0 && strcmp(method, "GET") == 0) {
+        return handle_admin_get_videos_secure(client_socket, full_request);
+    }
+
+    if (strcmp(path, "/api/admin/videos/scan") == 0 && strcmp(method, "POST") == 0) {
+        return handle_admin_scan_videos_secure(client_socket, full_request);
+    }
+
+    // /api/admin/videos/:id 패턴 처리
+    if (strncmp(path, "/api/admin/videos/", 18) == 0) {
+        const char *video_id = path + 18;  // "/api/admin/videos/" 건너뛰기
+
+        // scan 엔드포인트가 아닌 경우만 처리
+        if (strcmp(video_id, "scan") != 0 && strcmp(method, "DELETE") == 0) {
+            return handle_admin_delete_video_secure(client_socket, video_id, full_request);
+        }
+    }
+
+    // 관리자 - 통계
+    if (strcmp(path, "/api/admin/stats") == 0 && strcmp(method, "GET") == 0) {
+        return handle_admin_stats_secure(client_socket, full_request);
+    }
+
     // /api/videos/:id/progress 패턴 처리
     if (strncmp(path, "/api/videos/", 12) == 0) {
         const char *rest = path + 12; // "/api/videos/" 건너뛰기
@@ -913,6 +999,352 @@ int handle_files_stats_secure(socket_t client_socket, const char *request) {
     const char *response = "{\"success\":true,\"total_files\":10,\"total_size\":104857600,"
                           "\"total_videos\":8,\"total_thumbnails\":8,\"disk_usage\":\"10%\"}";
     send_json_response(client_socket, 200, response, strlen(response));
+
+    return 0;
+}
+
+/*
+ * ============================================
+ * 관리자 API 엔드포인트
+ * ============================================
+ */
+
+/*
+ * 관리자 권한 확인 헬퍼 함수
+ */
+static int require_admin(socket_t client_socket, const char *request, session_t *session) {
+    if (authenticate_request(request, session) != 0) {
+        send_unauthorized(client_socket);
+        return -1;
+    }
+
+    if (!session->is_admin) {
+        const char *response = "{\"success\":false,\"message\":\"Admin privileges required\"}";
+        send_json_response(client_socket, 403, response, strlen(response));
+        return -1;
+    }
+
+    return 0;
+}
+
+/*
+ * 관리자 - 모든 사용자 목록
+ */
+int handle_admin_get_users_secure(socket_t client_socket, const char *request) {
+    session_t session;
+
+    if (require_admin(client_socket, request, &session) != 0) {
+        return -1;
+    }
+
+    char result[8192];
+    if (db_get_all_users(result, sizeof(result)) == 0) {
+        char response[8500];
+        snprintf(response, sizeof(response), "{\"success\":true,\"users\":%s}", result);
+        send_json_response(client_socket, 200, response, strlen(response));
+    } else {
+        const char *error = "{\"success\":false,\"message\":\"Failed to get users\"}";
+        send_json_response(client_socket, 500, error, strlen(error));
+    }
+
+    return 0;
+}
+
+/*
+ * 관리자 - 사용자 추가
+ */
+int handle_admin_add_user_secure(socket_t client_socket, const char *body, const char *request) {
+    session_t session;
+
+    if (require_admin(client_socket, request, &session) != 0) {
+        return -1;
+    }
+
+    // JSON 파싱
+    char username[128], password[128], email[256];
+    int is_admin = 0;
+
+    if (parse_json_string_safe(body, "username", username, sizeof(username)) != 0 ||
+        parse_json_string_safe(body, "password", password, sizeof(password)) != 0) {
+        const char *error = "{\"success\":false,\"message\":\"Username and password required\"}";
+        send_json_response(client_socket, 400, error, strlen(error));
+        return -1;
+    }
+
+    // 이메일은 선택사항
+    if (parse_json_string_safe(body, "email", email, sizeof(email)) != 0) {
+        email[0] = '\0';
+    }
+
+    // is_admin 파싱 (선택사항)
+    char admin_str[16];
+    if (parse_json_string_safe(body, "is_admin", admin_str, sizeof(admin_str)) == 0) {
+        is_admin = (strcmp(admin_str, "true") == 0 || strcmp(admin_str, "1") == 0) ? 1 : 0;
+    }
+
+    // 사용자 추가
+    int user_id = db_add_user(username, password, email, is_admin);
+    if (user_id > 0) {
+        char response[512];
+        snprintf(response, sizeof(response),
+                 "{\"success\":true,\"message\":\"User created\",\"user_id\":%d}", user_id);
+        send_json_response(client_socket, 200, response, strlen(response));
+    } else {
+        const char *error = "{\"success\":false,\"message\":\"Failed to create user\"}";
+        send_json_response(client_socket, 500, error, strlen(error));
+    }
+
+    return 0;
+}
+
+/*
+ * 관리자 - 사용자 삭제
+ */
+int handle_admin_delete_user_secure(socket_t client_socket, const char *user_id_str, const char *request) {
+    session_t session;
+
+    if (require_admin(client_socket, request, &session) != 0) {
+        return -1;
+    }
+
+    int user_id = atoi(user_id_str);
+    if (user_id <= 0) {
+        const char *error = "{\"success\":false,\"message\":\"Invalid user ID\"}";
+        send_json_response(client_socket, 400, error, strlen(error));
+        return -1;
+    }
+
+    // 자기 자신 삭제 방지
+    if (user_id == session.user_id) {
+        const char *error = "{\"success\":false,\"message\":\"Cannot delete your own account\"}";
+        send_json_response(client_socket, 400, error, strlen(error));
+        return -1;
+    }
+
+    // 최소 1명 관리자 유지 확인
+    char username[128], password_hash[256];
+    int is_admin;
+    if (db_get_user_by_id(user_id, username, sizeof(username),
+                          password_hash, sizeof(password_hash), &is_admin) == 0) {
+        if (is_admin && db_count_admin_users() <= 1) {
+            const char *error = "{\"success\":false,\"message\":\"Cannot delete last admin\"}";
+            send_json_response(client_socket, 400, error, strlen(error));
+            return -1;
+        }
+    }
+
+    // 사용자 삭제
+    if (db_delete_user(user_id) == 0) {
+        const char *response = "{\"success\":true,\"message\":\"User deleted\"}";
+        send_json_response(client_socket, 200, response, strlen(response));
+    } else {
+        const char *error = "{\"success\":false,\"message\":\"Failed to delete user\"}";
+        send_json_response(client_socket, 500, error, strlen(error));
+    }
+
+    return 0;
+}
+
+/*
+ * 관리자 - 사용자 권한 업데이트
+ */
+int handle_admin_update_user_admin_secure(socket_t client_socket, const char *user_id_str,
+                                          const char *body, const char *request) {
+    session_t session;
+
+    if (require_admin(client_socket, request, &session) != 0) {
+        return -1;
+    }
+
+    int user_id = atoi(user_id_str);
+    if (user_id <= 0) {
+        const char *error = "{\"success\":false,\"message\":\"Invalid user ID\"}";
+        send_json_response(client_socket, 400, error, strlen(error));
+        return -1;
+    }
+
+    // is_admin 값 파싱
+    char admin_str[16];
+    if (parse_json_string_safe(body, "is_admin", admin_str, sizeof(admin_str)) != 0) {
+        const char *error = "{\"success\":false,\"message\":\"is_admin field required\"}";
+        send_json_response(client_socket, 400, error, strlen(error));
+        return -1;
+    }
+
+    int is_admin = (strcmp(admin_str, "true") == 0 || strcmp(admin_str, "1") == 0) ? 1 : 0;
+
+    // 자기 자신의 관리자 권한 제거 방지
+    if (user_id == session.user_id && !is_admin) {
+        const char *error = "{\"success\":false,\"message\":\"Cannot remove your own admin status\"}";
+        send_json_response(client_socket, 400, error, strlen(error));
+        return -1;
+    }
+
+    // 최소 1명 관리자 유지 확인
+    if (!is_admin) {
+        char username[128], password_hash[256];
+        int current_is_admin;
+        if (db_get_user_by_id(user_id, username, sizeof(username),
+                              password_hash, sizeof(password_hash), &current_is_admin) == 0) {
+            if (current_is_admin && db_count_admin_users() <= 1) {
+                const char *error = "{\"success\":false,\"message\":\"Cannot remove last admin\"}";
+                send_json_response(client_socket, 400, error, strlen(error));
+                return -1;
+            }
+        }
+    }
+
+    // 권한 업데이트
+    if (db_update_user_admin_status(user_id, is_admin) == 0) {
+        const char *response = "{\"success\":true,\"message\":\"User admin status updated\"}";
+        send_json_response(client_socket, 200, response, strlen(response));
+    } else {
+        const char *error = "{\"success\":false,\"message\":\"Failed to update user\"}";
+        send_json_response(client_socket, 500, error, strlen(error));
+    }
+
+    return 0;
+}
+
+/*
+ * 관리자 - 사용자 비밀번호 재설정
+ */
+int handle_admin_reset_password_secure(socket_t client_socket, const char *user_id_str,
+                                       const char *body, const char *request) {
+    session_t session;
+
+    if (require_admin(client_socket, request, &session) != 0) {
+        return -1;
+    }
+
+    int user_id = atoi(user_id_str);
+    if (user_id <= 0) {
+        const char *error = "{\"success\":false,\"message\":\"Invalid user ID\"}";
+        send_json_response(client_socket, 400, error, strlen(error));
+        return -1;
+    }
+
+    // 새 비밀번호 파싱
+    char new_password[128];
+    if (parse_json_string_safe(body, "password", new_password, sizeof(new_password)) != 0) {
+        const char *error = "{\"success\":false,\"message\":\"New password required\"}";
+        send_json_response(client_socket, 400, error, strlen(error));
+        return -1;
+    }
+
+    // 비밀번호 업데이트
+    if (db_update_user_password(user_id, new_password) == 0) {
+        const char *response = "{\"success\":true,\"message\":\"Password reset successful\"}";
+        send_json_response(client_socket, 200, response, strlen(response));
+    } else {
+        const char *error = "{\"success\":false,\"message\":\"Failed to reset password\"}";
+        send_json_response(client_socket, 500, error, strlen(error));
+    }
+
+    return 0;
+}
+
+/*
+ * 관리자 - 영상 목록 (상세)
+ */
+int handle_admin_get_videos_secure(socket_t client_socket, const char *request) {
+    session_t session;
+
+    if (require_admin(client_socket, request, &session) != 0) {
+        return -1;
+    }
+
+    char result[16384];
+    if (db_get_all_videos_detailed(result, sizeof(result)) == 0) {
+        char response[16500];
+        snprintf(response, sizeof(response), "{\"success\":true,\"videos\":%s}", result);
+        send_json_response(client_socket, 200, response, strlen(response));
+    } else {
+        const char *error = "{\"success\":false,\"message\":\"Failed to get videos\"}";
+        send_json_response(client_socket, 500, error, strlen(error));
+    }
+
+    return 0;
+}
+
+/*
+ * 관리자 - 영상 삭제 (DB에서만)
+ */
+int handle_admin_delete_video_secure(socket_t client_socket, const char *video_id_str, const char *request) {
+    session_t session;
+
+    if (require_admin(client_socket, request, &session) != 0) {
+        return -1;
+    }
+
+    int video_id = atoi(video_id_str);
+    if (video_id <= 0) {
+        const char *error = "{\"success\":false,\"message\":\"Invalid video ID\"}";
+        send_json_response(client_socket, 400, error, strlen(error));
+        return -1;
+    }
+
+    // 영상 DB에서 제거
+    if (db_remove_video(video_id) == 0) {
+        const char *response = "{\"success\":true,\"message\":\"Video removed from database\"}";
+        send_json_response(client_socket, 200, response, strlen(response));
+        printf("[Admin] 영상 DB 제거: ID %d (파일은 유지됨)\n", video_id);
+    } else {
+        const char *error = "{\"success\":false,\"message\":\"Failed to remove video\"}";
+        send_json_response(client_socket, 500, error, strlen(error));
+    }
+
+    return 0;
+}
+
+/*
+ * 관리자 - 영상 스캔
+ */
+int handle_admin_scan_videos_secure(socket_t client_socket, const char *request) {
+    session_t session;
+    extern server_config_t g_config;
+
+    if (require_admin(client_socket, request, &session) != 0) {
+        return -1;
+    }
+
+    printf("[Admin] 영상 폴더 스캔 요청 (사용자 ID: %d)\n", session.user_id);
+
+    // 폴더 스캔 및 DB 동기화
+    int count = scan_and_register_videos(g_config.upload_dir, g_config.thumbnail_dir);
+
+    char response[256];
+    if (count >= 0) {
+        snprintf(response, sizeof(response),
+                 "{\"success\":true,\"message\":\"Scan completed\",\"videos_added\":%d}", count);
+        send_json_response(client_socket, 200, response, strlen(response));
+    } else {
+        const char *error = "{\"success\":false,\"message\":\"Scan failed\"}";
+        send_json_response(client_socket, 500, error, strlen(error));
+    }
+
+    return 0;
+}
+
+/*
+ * 관리자 - 시스템 통계
+ */
+int handle_admin_stats_secure(socket_t client_socket, const char *request) {
+    session_t session;
+
+    if (require_admin(client_socket, request, &session) != 0) {
+        return -1;
+    }
+
+    char result[1024];
+    if (db_get_system_stats(result, sizeof(result)) == 0) {
+        char response[1200];
+        snprintf(response, sizeof(response), "{\"success\":true,\"stats\":%s}", result);
+        send_json_response(client_socket, 200, response, strlen(response));
+    } else {
+        const char *error = "{\"success\":false,\"message\":\"Failed to get stats\"}";
+        send_json_response(client_socket, 500, error, strlen(error));
+    }
 
     return 0;
 }

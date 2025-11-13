@@ -8,6 +8,12 @@ import VideoPlayer from './components/VideoPlayer';
 import FileManager from './components/FileManager';
 import Upload from './components/Upload';
 
+// 관리자 컴포넌트
+import AdminRoute from './components/admin/AdminRoute';
+import AdminDashboard from './components/admin/AdminDashboard';
+import AdminUsers from './components/admin/AdminUsers';
+import AdminVideos from './components/admin/AdminVideos';
+
 // 보호된 라우트 컴포넌트
 const ProtectedRoute = ({ children }) => {
   if (!isAuthenticated()) {
@@ -85,6 +91,36 @@ function App() {
             <ProtectedRoute>
               <Upload />
             </ProtectedRoute>
+          }
+        />
+
+        {/* 관리자 대시보드 */}
+        <Route
+          path="/admin"
+          element={
+            <AdminRoute>
+              <AdminDashboard />
+            </AdminRoute>
+          }
+        />
+
+        {/* 관리자 - 사용자 관리 */}
+        <Route
+          path="/admin/users"
+          element={
+            <AdminRoute>
+              <AdminUsers />
+            </AdminRoute>
+          }
+        />
+
+        {/* 관리자 - 영상 관리 */}
+        <Route
+          path="/admin/videos"
+          element={
+            <AdminRoute>
+              <AdminVideos />
+            </AdminRoute>
           }
         />
 

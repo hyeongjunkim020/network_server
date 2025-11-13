@@ -8,10 +8,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/stat.h>
 #include "platform/platform_network.h"
 #include "platform/platform_fs.h"
 #include "auth.h"
 #include "api.h"
+#include "database.h"
 
 typedef struct {
     char *name;
@@ -379,14 +381,25 @@ int handle_upload_multipart(socket_t client_socket, const char *content_type, co
     char file_path[256];
     snprintf(file_path, sizeof(file_path), "public/videos/%s", saved_filename);
 
-    // 데이터베이스에 비디오 추가 (database.c에 함수 추가 필요)
-    // 현재는 성공 응답 반환
-    snprintf(response, sizeof(response),
-        "{\"success\":true,\"message\":\"비디오가 성공적으로 업로드되었습니다\","
-        "\"filename\":\"%s\",\"title\":\"%s\",\"thumbnail\":\"%s\",\"duration\":%d}",
-        saved_filename, title, thumbnail_path, duration);
+    // 데이터베이스에 비디오 추가
+    struct stat file_stat;
+    size_t file_size = 0;
+    if (stat(video_path, &file_stat) == 0) {
+        file_size = file_stat.st_size;
+    }
 
-    send_json_response(client_socket, 200, response, strlen(response));
+    int video_id = db_add_video(title, file_path, thumbnail_path, (double)duration, file_size);
+    if (video_id > 0) {
+        snprintf(response, sizeof(response),
+            "{\"success\":true,\"message\":\"비디오가 성공적으로 업로드되었습니다\","
+            "\"video_id\":%d,\"filename\":\"%s\",\"title\":\"%s\",\"thumbnail\":\"%s\",\"duration\":%d}",
+            video_id, saved_filename, title, thumbnail_path, duration);
+        send_json_response(client_socket, 200, response, strlen(response));
+    } else {
+        snprintf(response, sizeof(response),
+            "{\"success\":false,\"message\":\"비디오 DB 등록 실패\"}");
+        send_json_response(client_socket, 500, response, strlen(response));
+    }
 
     free_multipart_form(form);
     return 0;

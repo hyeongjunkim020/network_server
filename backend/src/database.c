@@ -837,3 +837,658 @@ int db_create_user(const char *username, const char *password) {
     db_pool_release(g_db_pool, db);
     return ret;
 }
+
+/*
+ * ============================================
+ * 관리자 기능 - 사용자 관리
+ * ============================================
+ */
+
+/*
+ * 모든 사용자 목록 가져오기
+ */
+int db_get_all_users(char *result, size_t max_size) {
+    sqlite3_stmt *stmt;
+    int ret = -1;
+
+    if (!result || !g_db_pool) return -1;
+
+    const char *sql = "SELECT user_id, username, email, is_admin, created_at FROM users ORDER BY created_at DESC";
+
+    // DB 풀에서 연결 획득
+    sqlite3 *db = db_pool_acquire(g_db_pool);
+    if (!db) {
+        fprintf(stderr, "[Error] DB 연결 획득 실패\n");
+        return -1;
+    }
+
+    strcpy(result, "[");
+    int first = 1;
+
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        fprintf(stderr, "[Error] SQL 문 준비 실패: %s\n", sqlite3_errmsg(db));
+        db_pool_release(g_db_pool, db);
+        return -1;
+    }
+
+    while (sqlite3_step(stmt) == SQLITE_ROW && strlen(result) < max_size - 500) {
+        if (!first) strcat(result, ",");
+        first = 0;
+
+        char user_json[400];
+        const char *email = (const char *)sqlite3_column_text(stmt, 2);
+        if (!email) email = "";
+
+        snprintf(user_json, sizeof(user_json),
+                 "{\"user_id\":%d,\"username\":\"%s\",\"email\":\"%s\","
+                 "\"is_admin\":%d,\"created_at\":\"%s\"}",
+                 sqlite3_column_int(stmt, 0),
+                 sqlite3_column_text(stmt, 1),
+                 email,
+                 sqlite3_column_int(stmt, 3),
+                 sqlite3_column_text(stmt, 4));
+        strcat(result, user_json);
+    }
+
+    strcat(result, "]");
+    ret = 0;
+
+    sqlite3_finalize(stmt);
+
+    // 연결 반환
+    db_pool_release(g_db_pool, db);
+    return ret;
+}
+
+/*
+ * 사용자 추가 (관리자가 추가)
+ */
+int db_add_user(const char *username, const char *password, const char *email, int is_admin) {
+    sqlite3_stmt *stmt;
+    int ret = -1;
+
+    if (!username || !password || !g_db_pool) return -1;
+
+    // 먼저 bcrypt 해시 생성
+    char password_hash[256];
+    if (hash_password(password, password_hash, sizeof(password_hash)) != 0) {
+        fprintf(stderr, "[Error] 비밀번호 해시 생성 실패\n");
+        return -1;
+    }
+
+    const char *sql = "INSERT INTO users (username, password, email, is_admin) VALUES (?, ?, ?, ?)";
+
+    // DB 풀에서 연결 획득
+    sqlite3 *db = db_pool_acquire(g_db_pool);
+    if (!db) {
+        fprintf(stderr, "[Error] DB 연결 획득 실패\n");
+        return -1;
+    }
+
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        fprintf(stderr, "[Error] SQL 문 준비 실패: %s\n", sqlite3_errmsg(db));
+        db_pool_release(g_db_pool, db);
+        return -1;
+    }
+
+    sqlite3_bind_text(stmt, 1, username, -1, SQLITE_STATIC);
+    sqlite3_bind_text(stmt, 2, password_hash, -1, SQLITE_STATIC);
+    sqlite3_bind_text(stmt, 3, email, -1, SQLITE_STATIC);
+    sqlite3_bind_int(stmt, 4, is_admin);
+
+    if (sqlite3_step(stmt) == SQLITE_DONE) {
+        ret = (int)sqlite3_last_insert_rowid(db);
+        printf("[Admin] 사용자 생성됨: %s (ID: %d, Admin: %d)\n", username, ret, is_admin);
+    } else {
+        fprintf(stderr, "[Error] 사용자 생성 실패: %s\n", sqlite3_errmsg(db));
+    }
+
+    sqlite3_finalize(stmt);
+
+    // 연결 반환
+    db_pool_release(g_db_pool, db);
+    return ret;
+}
+
+/*
+ * 사용자 삭제
+ */
+int db_delete_user(int user_id) {
+    sqlite3_stmt *stmt;
+    int ret = -1;
+
+    if (!g_db_pool) return -1;
+
+    // 먼저 관련 데이터 삭제 (외래키 제약)
+    const char *delete_sessions_sql = "DELETE FROM sessions WHERE user_id = ?";
+    const char *delete_watch_history_sql = "DELETE FROM watch_history WHERE user_id = ?";
+    const char *delete_user_sql = "DELETE FROM users WHERE user_id = ?";
+
+    // DB 풀에서 연결 획득
+    sqlite3 *db = db_pool_acquire(g_db_pool);
+    if (!db) {
+        fprintf(stderr, "[Error] DB 연결 획득 실패\n");
+        return -1;
+    }
+
+    // 세션 삭제
+    if (sqlite3_prepare_v2(db, delete_sessions_sql, -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_int(stmt, 1, user_id);
+        sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+    }
+
+    // 시청 기록 삭제
+    if (sqlite3_prepare_v2(db, delete_watch_history_sql, -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_int(stmt, 1, user_id);
+        sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+    }
+
+    // 사용자 삭제
+    if (sqlite3_prepare_v2(db, delete_user_sql, -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_int(stmt, 1, user_id);
+        if (sqlite3_step(stmt) == SQLITE_DONE) {
+            ret = 0;
+            printf("[Admin] 사용자 삭제됨: ID %d\n", user_id);
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    // 연결 반환
+    db_pool_release(g_db_pool, db);
+    return ret;
+}
+
+/*
+ * 사용자 관리자 상태 업데이트
+ */
+int db_update_user_admin_status(int user_id, int is_admin) {
+    sqlite3_stmt *stmt;
+    int ret = -1;
+
+    if (!g_db_pool) return -1;
+
+    const char *sql = "UPDATE users SET is_admin = ? WHERE user_id = ?";
+
+    // DB 풀에서 연결 획득
+    sqlite3 *db = db_pool_acquire(g_db_pool);
+    if (!db) {
+        fprintf(stderr, "[Error] DB 연결 획득 실패\n");
+        return -1;
+    }
+
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        fprintf(stderr, "[Error] SQL 문 준비 실패: %s\n", sqlite3_errmsg(db));
+        db_pool_release(g_db_pool, db);
+        return -1;
+    }
+
+    sqlite3_bind_int(stmt, 1, is_admin);
+    sqlite3_bind_int(stmt, 2, user_id);
+
+    if (sqlite3_step(stmt) == SQLITE_DONE) {
+        ret = 0;
+        printf("[Admin] 사용자 권한 업데이트: ID %d -> Admin: %d\n", user_id, is_admin);
+    }
+
+    sqlite3_finalize(stmt);
+
+    // 연결 반환
+    db_pool_release(g_db_pool, db);
+    return ret;
+}
+
+/*
+ * 사용자 비밀번호 업데이트 (관리자가 재설정)
+ */
+int db_update_user_password(int user_id, const char *new_password) {
+    if (!new_password) return -1;
+
+    // bcrypt 해시 생성
+    char password_hash[256];
+    if (hash_password(new_password, password_hash, sizeof(password_hash)) != 0) {
+        fprintf(stderr, "[Error] 비밀번호 해시 생성 실패\n");
+        return -1;
+    }
+
+    // 기존 함수 재사용
+    return db_update_user_password_hash(user_id, password_hash);
+}
+
+/*
+ * 관리자 수 확인
+ */
+int db_count_admin_users() {
+    sqlite3_stmt *stmt;
+    int count = 0;
+
+    if (!g_db_pool) return 0;
+
+    const char *sql = "SELECT COUNT(*) FROM users WHERE is_admin = 1";
+
+    // DB 풀에서 연결 획득
+    sqlite3 *db = db_pool_acquire(g_db_pool);
+    if (!db) {
+        fprintf(stderr, "[Error] DB 연결 획득 실패\n");
+        return 0;
+    }
+
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            count = sqlite3_column_int(stmt, 0);
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    // 연결 반환
+    db_pool_release(g_db_pool, db);
+    return count;
+}
+
+/*
+ * 사용자 이메일 가져오기
+ */
+int db_get_user_email(int user_id, char *email, size_t email_size) {
+    sqlite3_stmt *stmt;
+    int ret = -1;
+
+    if (!email || !g_db_pool) return -1;
+
+    const char *sql = "SELECT email FROM users WHERE user_id = ?";
+
+    // DB 풀에서 연결 획득
+    sqlite3 *db = db_pool_acquire(g_db_pool);
+    if (!db) {
+        return -1;
+    }
+
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_int(stmt, 1, user_id);
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            const char *db_email = (const char *)sqlite3_column_text(stmt, 0);
+            if (db_email) {
+                strncpy(email, db_email, email_size - 1);
+                email[email_size - 1] = '\0';
+            } else {
+                email[0] = '\0';
+            }
+            ret = 0;
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    // 연결 반환
+    db_pool_release(g_db_pool, db);
+    return ret;
+}
+
+/*
+ * ============================================
+ * 관리자 기능 - 영상 관리
+ * ============================================
+ */
+
+/*
+ * 비디오 추가
+ */
+int db_add_video(const char *title, const char *file_path, const char *thumbnail_path, double duration, size_t file_size) {
+    sqlite3_stmt *stmt;
+    int ret = -1;
+
+    if (!title || !file_path || !g_db_pool) return -1;
+
+    const char *sql = "INSERT INTO videos (title, file_path, thumbnail_path, duration, file_size, upload_date) "
+                      "VALUES (?, ?, ?, ?, ?, datetime('now'))";
+
+    // DB 풀에서 연결 획득
+    sqlite3 *db = db_pool_acquire(g_db_pool);
+    if (!db) {
+        fprintf(stderr, "[Error] DB 연결 획득 실패\n");
+        return -1;
+    }
+
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        fprintf(stderr, "[Error] SQL 문 준비 실패: %s\n", sqlite3_errmsg(db));
+        db_pool_release(g_db_pool, db);
+        return -1;
+    }
+
+    sqlite3_bind_text(stmt, 1, title, -1, SQLITE_STATIC);
+    sqlite3_bind_text(stmt, 2, file_path, -1, SQLITE_STATIC);
+    sqlite3_bind_text(stmt, 3, thumbnail_path, -1, SQLITE_STATIC);
+    sqlite3_bind_double(stmt, 4, duration);
+    sqlite3_bind_int64(stmt, 5, file_size);
+
+    if (sqlite3_step(stmt) == SQLITE_DONE) {
+        ret = (int)sqlite3_last_insert_rowid(db);
+        printf("[Admin] 비디오 추가됨: %s (ID: %d)\n", title, ret);
+    } else {
+        fprintf(stderr, "[Error] 비디오 추가 실패: %s\n", sqlite3_errmsg(db));
+    }
+
+    sqlite3_finalize(stmt);
+
+    // 연결 반환
+    db_pool_release(g_db_pool, db);
+    return ret;
+}
+
+/*
+ * 비디오 제거 (DB에서만)
+ */
+int db_remove_video(int video_id) {
+    sqlite3_stmt *stmt;
+    int ret = -1;
+
+    if (!g_db_pool) return -1;
+
+    // 관련 데이터 삭제
+    const char *delete_watch_history_sql = "DELETE FROM watch_history WHERE video_id = ?";
+    const char *delete_video_sql = "DELETE FROM videos WHERE video_id = ?";
+
+    // DB 풀에서 연결 획득
+    sqlite3 *db = db_pool_acquire(g_db_pool);
+    if (!db) {
+        fprintf(stderr, "[Error] DB 연결 획득 실패\n");
+        return -1;
+    }
+
+    // 시청 기록 삭제
+    if (sqlite3_prepare_v2(db, delete_watch_history_sql, -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_int(stmt, 1, video_id);
+        sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+    }
+
+    // 비디오 삭제
+    if (sqlite3_prepare_v2(db, delete_video_sql, -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_int(stmt, 1, video_id);
+        if (sqlite3_step(stmt) == SQLITE_DONE) {
+            ret = 0;
+            printf("[Admin] 비디오 DB에서 제거됨: ID %d\n", video_id);
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    // 연결 반환
+    db_pool_release(g_db_pool, db);
+    return ret;
+}
+
+/*
+ * 파일 경로로 비디오 존재 여부 확인
+ */
+int db_video_exists_by_path(const char *file_path) {
+    sqlite3_stmt *stmt;
+    int exists = 0;
+
+    if (!file_path || !g_db_pool) return 0;
+
+    const char *sql = "SELECT video_id FROM videos WHERE file_path = ?";
+
+    // DB 풀에서 연결 획득
+    sqlite3 *db = db_pool_acquire(g_db_pool);
+    if (!db) {
+        return 0;
+    }
+
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, file_path, -1, SQLITE_STATIC);
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            exists = sqlite3_column_int(stmt, 0);
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    // 연결 반환
+    db_pool_release(g_db_pool, db);
+    return exists;
+}
+
+/*
+ * 관리자용 상세 비디오 목록
+ */
+int db_get_all_videos_detailed(char *result, size_t max_size) {
+    sqlite3_stmt *stmt;
+    int ret = -1;
+
+    if (!result || !g_db_pool) return -1;
+
+    const char *sql = "SELECT video_id, title, file_path, thumbnail_path, duration, file_size, "
+                      "view_count, upload_date FROM videos ORDER BY upload_date DESC";
+
+    // DB 풀에서 연결 획득
+    sqlite3 *db = db_pool_acquire(g_db_pool);
+    if (!db) {
+        fprintf(stderr, "[Error] DB 연결 획득 실패\n");
+        return -1;
+    }
+
+    strcpy(result, "[");
+    int first = 1;
+
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        fprintf(stderr, "[Error] SQL 문 준비 실패: %s\n", sqlite3_errmsg(db));
+        db_pool_release(g_db_pool, db);
+        return -1;
+    }
+
+    while (sqlite3_step(stmt) == SQLITE_ROW && strlen(result) < max_size - 600) {
+        if (!first) strcat(result, ",");
+        first = 0;
+
+        char video_json[550];
+        snprintf(video_json, sizeof(video_json),
+                 "{\"video_id\":%d,\"title\":\"%s\",\"file_path\":\"%s\","
+                 "\"thumbnail_path\":\"%s\",\"duration\":%.2f,\"file_size\":%lld,"
+                 "\"view_count\":%d,\"upload_date\":\"%s\"}",
+                 sqlite3_column_int(stmt, 0),
+                 sqlite3_column_text(stmt, 1),
+                 sqlite3_column_text(stmt, 2),
+                 sqlite3_column_text(stmt, 3) ? (const char *)sqlite3_column_text(stmt, 3) : "",
+                 sqlite3_column_double(stmt, 4),
+                 sqlite3_column_int64(stmt, 5),
+                 sqlite3_column_int(stmt, 6),
+                 sqlite3_column_text(stmt, 7));
+        strcat(result, video_json);
+    }
+
+    strcat(result, "]");
+    ret = 0;
+
+    sqlite3_finalize(stmt);
+
+    // 연결 반환
+    db_pool_release(g_db_pool, db);
+    return ret;
+}
+
+/*
+ * ============================================
+ * 관리자 기능 - 통계
+ * ============================================
+ */
+
+/*
+ * 시스템 통계 가져오기
+ */
+int db_get_system_stats(char *result, size_t max_size) {
+    sqlite3_stmt *stmt;
+    int ret = -1;
+
+    if (!result || !g_db_pool) return -1;
+
+    // DB 풀에서 연결 획득
+    sqlite3 *db = db_pool_acquire(g_db_pool);
+    if (!db) {
+        fprintf(stderr, "[Error] DB 연결 획득 실패\n");
+        return -1;
+    }
+
+    int total_users = 0, admin_users = 0, total_videos = 0;
+    long long total_storage = 0;
+    int total_views = 0, active_sessions = 0;
+
+    // 전체 사용자 수
+    const char *user_count_sql = "SELECT COUNT(*) FROM users";
+    if (sqlite3_prepare_v2(db, user_count_sql, -1, &stmt, NULL) == SQLITE_OK) {
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            total_users = sqlite3_column_int(stmt, 0);
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    // 관리자 수
+    const char *admin_count_sql = "SELECT COUNT(*) FROM users WHERE is_admin = 1";
+    if (sqlite3_prepare_v2(db, admin_count_sql, -1, &stmt, NULL) == SQLITE_OK) {
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            admin_users = sqlite3_column_int(stmt, 0);
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    // 전체 비디오 수
+    const char *video_count_sql = "SELECT COUNT(*) FROM videos";
+    if (sqlite3_prepare_v2(db, video_count_sql, -1, &stmt, NULL) == SQLITE_OK) {
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            total_videos = sqlite3_column_int(stmt, 0);
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    // 전체 저장 용량
+    const char *storage_sql = "SELECT SUM(file_size) FROM videos";
+    if (sqlite3_prepare_v2(db, storage_sql, -1, &stmt, NULL) == SQLITE_OK) {
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            total_storage = sqlite3_column_int64(stmt, 0);
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    // 전체 조회수
+    const char *views_sql = "SELECT SUM(view_count) FROM videos";
+    if (sqlite3_prepare_v2(db, views_sql, -1, &stmt, NULL) == SQLITE_OK) {
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            total_views = sqlite3_column_int(stmt, 0);
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    // 활성 세션 수
+    const char *session_sql = "SELECT COUNT(*) FROM sessions WHERE expires_at > datetime('now')";
+    if (sqlite3_prepare_v2(db, session_sql, -1, &stmt, NULL) == SQLITE_OK) {
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            active_sessions = sqlite3_column_int(stmt, 0);
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    // JSON 생성
+    snprintf(result, max_size,
+             "{\"total_users\":%d,\"admin_users\":%d,\"total_videos\":%d,"
+             "\"total_storage\":%lld,\"total_views\":%d,\"active_sessions\":%d,"
+             "\"storage_gb\":%.2f}",
+             total_users, admin_users, total_videos,
+             total_storage, total_views, active_sessions,
+             total_storage / (1024.0 * 1024.0 * 1024.0));
+
+    ret = 0;
+
+    // 연결 반환
+    db_pool_release(g_db_pool, db);
+    return ret;
+}
+
+/*
+ * ============================================
+ * 영상 폴더 스캔 및 등록
+ * ============================================
+ */
+
+#include <dirent.h>
+#include <sys/stat.h>
+#include "thumbnail.h"
+
+/*
+ * 비디오 폴더 스캔 및 DB 동기화
+ */
+int scan_and_register_videos(const char *video_dir, const char *thumbnail_dir) {
+    DIR *dir;
+    struct dirent *entry;
+    int count = 0;
+
+    if (!video_dir || !thumbnail_dir || !g_db_pool) return -1;
+
+    dir = opendir(video_dir);
+    if (!dir) {
+        fprintf(stderr, "[Error] 비디오 디렉토리 열기 실패: %s\n", video_dir);
+        return -1;
+    }
+
+    printf("[스캔] 비디오 폴더 스캔 시작: %s\n", video_dir);
+
+    while ((entry = readdir(dir)) != NULL) {
+        // 파일 확장자 체크
+        const char *ext = strrchr(entry->d_name, '.');
+        if (!ext) continue;
+
+        // 비디오 파일인지 확인
+        if (strcasecmp(ext, ".mp4") != 0 &&
+            strcasecmp(ext, ".mkv") != 0 &&
+            strcasecmp(ext, ".avi") != 0 &&
+            strcasecmp(ext, ".mov") != 0 &&
+            strcasecmp(ext, ".webm") != 0) {
+            continue;
+        }
+
+        // 전체 경로 생성
+        char file_path[512];
+        snprintf(file_path, sizeof(file_path), "%s/%s", video_dir, entry->d_name);
+
+        // 이미 DB에 있는지 확인
+        if (db_video_exists_by_path(file_path) > 0) {
+            printf("[스캔] 이미 등록됨: %s\n", entry->d_name);
+            continue;
+        }
+
+        // 파일 정보 가져오기
+        struct stat file_stat;
+        if (stat(file_path, &file_stat) != 0) {
+            fprintf(stderr, "[Error] 파일 정보 가져오기 실패: %s\n", file_path);
+            continue;
+        }
+
+        // 썸네일 경로 생성
+        char thumb_path[512];
+        snprintf(thumb_path, sizeof(thumb_path), "%s/%s.jpg", thumbnail_dir, entry->d_name);
+
+        // 썸네일 생성 (generate_thumbnail_auto는 디렉토리를 받으므로 파일명을 전달)
+        if (generate_thumbnail_auto(file_path, thumbnail_dir) != 0) {
+            fprintf(stderr, "[Warning] 썸네일 생성 실패: %s\n", file_path);
+            thumb_path[0] = '\0'; // 썸네일 없이 진행
+        }
+
+        // 비디오 길이 추출
+        double duration = get_video_duration_safe(file_path);
+
+        // 제목 생성 (확장자 제거)
+        char title[256];
+        strncpy(title, entry->d_name, sizeof(title) - 1);
+        title[sizeof(title) - 1] = '\0';
+        char *dot = strrchr(title, '.');
+        if (dot) *dot = '\0';
+
+        // DB에 등록
+        if (db_add_video(title, file_path, thumb_path, duration, file_stat.st_size) > 0) {
+            count++;
+            printf("[스캔] 새 비디오 등록: %s (%.1fMB, %.1f초)\n",
+                   title, file_stat.st_size / (1024.0 * 1024.0), duration);
+        }
+    }
+
+    closedir(dir);
+    printf("[스캔] 완료: %d개 새 비디오 등록됨\n", count);
+
+    return count;
+}

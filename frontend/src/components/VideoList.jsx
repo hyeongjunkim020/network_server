@@ -43,7 +43,12 @@ const VideoList = () => {
       ]);
 
       if (videosResponse.data.success) {
-        setVideos(videosResponse.data.videos);
+        // 백엔드에서 video_id를 id로 매핑
+        const mappedVideos = videosResponse.data.videos.map(v => ({
+          ...v,
+          id: v.video_id || v.id  // video_id를 id로 매핑
+        }));
+        setVideos(mappedVideos);
       }
 
       // 시청 이력 설정
@@ -54,7 +59,12 @@ const VideoList = () => {
 
       // 이어보기 목록 설정 (백엔드 API 사용)
       if (continueResponse.data.success) {
-        setContinueWatching(continueResponse.data.videos || []);
+        // 백엔드에서 video_id를 id로 매핑
+        const mappedContinue = (continueResponse.data.videos || []).map(v => ({
+          ...v,
+          id: v.video_id || v.id  // video_id를 id로 매핑
+        }));
+        setContinueWatching(mappedContinue);
       }
 
       setLoading(false);
@@ -219,12 +229,30 @@ const VideoList = () => {
           <div className="nav-user">
             <span>{currentUser.username}</span>
             {isAdmin && (
-              <button
-                onClick={() => navigate('/upload')}
-                className="btn-primary"
-              >
-                ⬆️ 업로드
-              </button>
+              <>
+                <button
+                  onClick={() => navigate('/admin')}
+                  className="btn-admin"
+                  style={{
+                    backgroundColor: '#dc2626',
+                    color: 'white',
+                    padding: '8px 16px',
+                    borderRadius: '4px',
+                    border: 'none',
+                    cursor: 'pointer',
+                    marginRight: '8px',
+                    fontWeight: '500'
+                  }}
+                >
+                  🛠️ 관리
+                </button>
+                <button
+                  onClick={() => navigate('/upload')}
+                  className="btn-primary"
+                >
+                  ⬆️ 업로드
+                </button>
+              </>
             )}
             <button onClick={logout} className="btn-secondary">
               로그아웃

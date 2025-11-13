@@ -46,4 +46,23 @@ int db_update_user_password_hash(int user_id, const char *password_hash);
 int db_get_user_by_id(int user_id, char *username, size_t username_size, char *password_hash, size_t hash_size, int *is_admin);
 int db_get_user_by_username(const char *username, int *user_id, char *password_hash, size_t hash_size, int *is_admin);
 
+// 관리자 - 사용자 관리 함수
+int db_get_all_users(char *result, size_t max_size);
+int db_add_user(const char *username, const char *password, const char *email, int is_admin);
+int db_delete_user(int user_id);
+int db_update_user_admin_status(int user_id, int is_admin);
+int db_update_user_password(int user_id, const char *new_password);
+int db_count_admin_users();
+int db_get_user_email(int user_id, char *email, size_t email_size);
+
+// 관리자 - 영상 관리 함수
+int db_add_video(const char *title, const char *file_path, const char *thumbnail_path, double duration, size_t file_size);
+int db_remove_video(int video_id); // DB에서만 제거
+int db_video_exists_by_path(const char *file_path); // 중복 확인
+int db_get_all_videos_detailed(char *result, size_t max_size); // 관리자용 상세 목록
+int scan_and_register_videos(const char *video_dir, const char *thumbnail_dir); // 폴더 스캔 및 등록
+
+// 관리자 - 통계 함수
+int db_get_system_stats(char *result, size_t max_size);
+
 #endif // DATABASE_H
