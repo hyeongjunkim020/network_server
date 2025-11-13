@@ -21,6 +21,33 @@ static db_pool_t *g_db_pool = NULL;
 sqlite3 *db_connection = NULL;
 platform_mutex_t db_mutex;
 
+static void update_video_metadata_if_needed(int video_id, double duration, sqlite3_int64 file_size) {
+    if (!g_db_pool || video_id <= 0) return;
+    if (duration <= 0 && file_size <= 0) return;
+
+    sqlite3 *db = db_pool_acquire(g_db_pool);
+    if (!db) return;
+
+    const char *sql = "UPDATE videos SET "
+                      "duration = CASE WHEN ?1 > 0 THEN ?1 ELSE duration END, "
+                      "file_size = CASE WHEN ?2 > 0 THEN ?2 ELSE file_size END "
+                      "WHERE video_id = ?3";
+
+    sqlite3_stmt *stmt;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        db_pool_release(g_db_pool, db);
+        return;
+    }
+
+    sqlite3_bind_double(stmt, 1, duration);
+    sqlite3_bind_int64(stmt, 2, file_size);
+    sqlite3_bind_int(stmt, 3, video_id);
+
+    sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+    db_pool_release(g_db_pool, db);
+}
+
 /*
  * 데이터베이스 연결 초기화 (DB 풀 사용)
  */
@@ -1279,6 +1306,58 @@ int db_video_exists_by_path(const char *file_path) {
 }
 
 /*
+ * 기존 비디오의 파일/썸네일 경로 업데이트
+ */
+int db_update_video_paths(int video_id, const char *file_path, const char *thumb_path) {
+    sqlite3_stmt *stmt;
+    int ret = -1;
+
+    if (!g_db_pool || video_id <= 0) return -1;
+
+    const char *sql = "UPDATE videos SET "
+                      "file_path = COALESCE(?, file_path), "
+                      "thumbnail_path = COALESCE(?, thumbnail_path) "
+                      "WHERE video_id = ?";
+
+    sqlite3 *db = db_pool_acquire(g_db_pool);
+    if (!db) {
+        return -1;
+    }
+
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        fprintf(stderr, "[Error] SQL 문 준비 실패: %s\n", sqlite3_errmsg(db));
+        db_pool_release(g_db_pool, db);
+        return -1;
+    }
+
+    if (file_path && file_path[0]) {
+        char normalized[512];
+        normalize_public_path(file_path, normalized, sizeof(normalized), "public/videos");
+        sqlite3_bind_text(stmt, 1, normalized, -1, SQLITE_STATIC);
+    } else {
+        sqlite3_bind_null(stmt, 1);
+    }
+
+    if (thumb_path && thumb_path[0]) {
+        char normalized_thumb[512];
+        normalize_public_path(thumb_path, normalized_thumb, sizeof(normalized_thumb), "public/thumbnails");
+        sqlite3_bind_text(stmt, 2, normalized_thumb, -1, SQLITE_STATIC);
+    } else {
+        sqlite3_bind_null(stmt, 2);
+    }
+
+    sqlite3_bind_int(stmt, 3, video_id);
+
+    if (sqlite3_step(stmt) == SQLITE_DONE) {
+        ret = 0;
+    }
+
+    sqlite3_finalize(stmt);
+    db_pool_release(g_db_pool, db);
+    return ret;
+}
+
+/*
  * 관리자용 상세 비디오 목록
  */
 int db_get_all_videos_detailed(char *result, size_t max_size) {
@@ -1481,20 +1560,37 @@ int scan_and_register_videos(const char *video_dir, const char *thumbnail_dir) {
             continue;
         }
 
+        // 원본 이름 저장
+        char entry_name[256];
+        strncpy(entry_name, entry->d_name, sizeof(entry_name) - 1);
+        entry_name[sizeof(entry_name) - 1] = '\0';
+        char display_name[256];
+        strncpy(display_name, entry_name, sizeof(display_name) - 1);
+        display_name[sizeof(display_name) - 1] = '\0';
+
         // 전체 경로 생성
         char file_path[512];
-        if (platform_path_join(video_dir, entry->d_name, file_path, sizeof(file_path)) != 0) {
+        if (platform_path_join(video_dir, entry_name, file_path, sizeof(file_path)) != 0) {
             continue;
         }
 
-        // HTTP 공개 경로
-        char relative_file_path[512];
-        snprintf(relative_file_path, sizeof(relative_file_path), "public/videos/%s", entry->d_name);
+        char original_relative[512];
+        snprintf(original_relative, sizeof(original_relative), "public/videos/%s", entry_name);
 
-        // 이미 DB에 있는지 확인
-        if (db_video_exists_by_path(relative_file_path) > 0) {
-            printf("[스캔] 이미 등록됨: %s\n", entry->d_name);
-            continue;
+        // 안전한 파일명 생성 및 필요 시 파일명 변경
+        char safe_filename[256];
+        build_safe_filename(entry_name, safe_filename, sizeof(safe_filename), "video");
+        if (strcmp(safe_filename, entry_name) != 0) {
+            ensure_unique_filename(video_dir, safe_filename, sizeof(safe_filename));
+            char new_path[512];
+            if (platform_path_join(video_dir, safe_filename, new_path, sizeof(new_path)) == 0) {
+                if (rename(file_path, new_path) == 0) {
+                    strncpy(file_path, new_path, sizeof(file_path) - 1);
+                    file_path[sizeof(file_path) - 1] = '\0';
+                    strncpy(entry_name, safe_filename, sizeof(entry_name) - 1);
+                    entry_name[sizeof(entry_name) - 1] = '\0';
+                }
+            }
         }
 
         // 파일 정보 가져오기
@@ -1504,25 +1600,53 @@ int scan_and_register_videos(const char *video_dir, const char *thumbnail_dir) {
             continue;
         }
 
-        // 제목 생성 (확장자 제거)
-        char title[256];
-        strncpy(title, entry->d_name, sizeof(title) - 1);
-        title[sizeof(title) - 1] = '\0';
-        char *dot = strrchr(title, '.');
-        if (dot) *dot = '\0';
+        double duration = get_video_duration_safe(file_path);
 
-        // 썸네일 경로 생성
+        // HTTP 공개 경로
+        char relative_file_path[512];
+        snprintf(relative_file_path, sizeof(relative_file_path), "public/videos/%s", entry_name);
+
+        // 이미 DB에 있는지 확인
+        // 제목 및 썸네일 경로 준비
+        char title[256];
+        strncpy(title, display_name, sizeof(title) - 1);
+        title[sizeof(title) - 1] = '\0';
+        char *title_dot = strrchr(title, '.');
+        if (title_dot) *title_dot = '\0';
+
+        char slug_base[256];
+        strncpy(slug_base, entry_name, sizeof(slug_base) - 1);
+        slug_base[sizeof(slug_base) - 1] = '\0';
+        char *slug_dot = strrchr(slug_base, '.');
+        if (slug_dot) *slug_dot = '\0';
+
         char thumb_relative[512];
-        snprintf(thumb_relative, sizeof(thumb_relative), "public/thumbnails/%s.jpg", title);
+        snprintf(thumb_relative, sizeof(thumb_relative), "public/thumbnails/%s.jpg", slug_base[0] ? slug_base : "thumbnail");
+
+        int existing_new = db_video_exists_by_path(relative_file_path);
+        if (existing_new > 0) {
+            update_video_metadata_if_needed(existing_new, duration, file_stat.st_size);
+            printf("[스캔] 이미 등록됨: %s\n", entry_name);
+            continue;
+        }
+
+        // 기존 경로로 등록된 비디오가 있다면 경로 업데이트
+        int existing_old = db_video_exists_by_path(original_relative);
+        if (existing_old > 0) {
+            if (generate_thumbnail_auto(file_path, thumbnail_dir) != 0) {
+                fprintf(stderr, "[Warning] 썸네일 재생성 실패: %s\n", file_path);
+            }
+            db_update_video_paths(existing_old, relative_file_path, thumb_relative);
+            update_video_metadata_if_needed(existing_old, duration, file_stat.st_size);
+            printf("[스캔] 파일명 정규화로 경로 업데이트: %s -> %s\n", original_relative, relative_file_path);
+            continue;
+        }
 
         // 썸네일 생성 (generate_thumbnail_auto는 디렉토리를 받으므로 파일명을 전달)
         if (generate_thumbnail_auto(file_path, thumbnail_dir) != 0) {
             fprintf(stderr, "[Warning] 썸네일 생성 실패: %s\n", file_path);
             thumb_relative[0] = '\0'; // 썸네일 없이 진행
         }
-
-        // 비디오 길이 추출
-        double duration = get_video_duration_safe(file_path);
 
         // DB에 등록
         if (db_add_video(title, relative_file_path, thumb_relative, duration, file_stat.st_size) > 0) {

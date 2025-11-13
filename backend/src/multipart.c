@@ -15,6 +15,7 @@
 #include "api.h"
 #include "database.h"
 #include "path_utils.h"
+#include "path_utils.h"
 
 typedef struct {
     char *name;
@@ -246,11 +247,16 @@ int save_uploaded_file(multipart_field_t *field, const char *upload_dir, char *s
     // 고유한 파일명 생성
     char filename[256];
     time_t now = time(NULL);
-    snprintf(filename, sizeof(filename), "%ld_%s", now, field->filename);
+    char safe_component[256];
+    build_safe_filename(field->filename, safe_component, sizeof(safe_component), "video");
+    snprintf(filename, sizeof(filename), "%ld_%s", now, safe_component);
+    ensure_unique_filename(upload_dir, filename, sizeof(filename));
 
     // 전체 경로 생성 (플랫폼 독립적 경로 구분자 사용)
     char full_path[512];
-    snprintf(full_path, sizeof(full_path), "%s%s%s", upload_dir, PATH_SEPARATOR_STR, filename);
+    if (platform_path_join(upload_dir, filename, full_path, sizeof(full_path)) != 0) {
+        return -1;
+    }
 
     // 경로 검증
     char safe_path[512];

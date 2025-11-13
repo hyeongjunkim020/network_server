@@ -684,7 +684,7 @@ int handle_continue_watching_secure(socket_t client_socket, const char *request)
                       "FROM videos v "
                       "INNER JOIN watch_history w ON v.video_id = w.video_id "
                       "WHERE w.user_id = ? AND w.position > 0 "
-                      "AND (v.duration IS NULL OR w.position < v.duration * 0.9) "
+                      "AND (v.duration IS NULL OR v.duration <= 0 OR w.position < v.duration * 0.9) "
                       "ORDER BY w.last_watched DESC LIMIT 20";
 
     sqlite3_stmt *stmt;

@@ -1,406 +1,369 @@
-// 비디오 플레이어 컴포넌트
-import { useState, useEffect, useRef } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
 import { videoAPI, watchHistoryAPI } from '../services/api';
-import { logout, getCurrentUser } from '../services/auth';
+import { logout } from '../services/auth';
 import CONFIG from '../config';
+
+const HIDE_DELAY = 3000;
+
+const formatTime = (seconds = 0) => {
+  if (!Number.isFinite(seconds)) return '00:00';
+  const total = Math.max(seconds, 0);
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = Math.floor(total % 60);
+  if (hrs > 0) {
+    return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+};
 
 const VideoPlayer = () => {
   const { id } = useParams();
   const navigate = useNavigate();
   const videoRef = useRef(null);
+  const previewVideoRef = useRef(null);
+  const previewCanvasRef = useRef(null);
+  const progressRef = useRef(null);
+  const rootRef = useRef(null);
+  const hideControlsRef = useRef(null);
   const saveIntervalRef = useRef(null);
+  const previewBusyRef = useRef(false);
+  const previewTargetRef = useRef(null);
 
   const [video, setVideo] = useState(null);
-  const [allVideos, setAllVideos] = useState([]);
-  const [savedPosition, setSavedPosition] = useState(0);
-  const [showResumeDialog, setShowResumeDialog] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [volume, setVolume] = useState(1);
+  const [hoverState, setHoverState] = useState(null);
+  const [previewImage, setPreviewImage] = useState('');
+  const [savedPosition, setSavedPosition] = useState(0);
+  const [error, setError] = useState('');
 
-  const currentUser = getCurrentUser();
+  const sourceUrl = video ? `${CONFIG.API_BASE_URL}/${video.file_path}` : '';
 
-  // 컴포넌트 마운트 시 비디오 로드
   useEffect(() => {
+    const loadVideo = async () => {
+      try {
+        setLoading(true);
+        const response = await videoAPI.getVideo(id);
+        if (response.data.success) {
+          setVideo(response.data.video);
+          setSavedPosition(response.data.watchPosition || 0);
+        } else {
+          setError('비디오를 찾을 수 없습니다.');
+        }
+      } catch (err) {
+        console.error('영상 로딩 오류:', err);
+        setError('서버와 연결할 수 없습니다.');
+      } finally {
+        setLoading(false);
+      }
+    };
     if (id) {
       loadVideo();
-      loadAllEpisodes();
     }
+    return () => {
+      clearInterval(saveIntervalRef.current);
+      clearTimeout(hideControlsRef.current);
+    };
+  }, [id]);
+
+  useEffect(() => {
+    const videoEl = videoRef.current;
+    if (!videoEl) return;
+
+    const updateTime = () => setCurrentTime(videoEl.currentTime || 0);
+    const updateDuration = () => setDuration(videoEl.duration || 0);
+    const onPlay = () => setIsPlaying(true);
+    const onPause = () => setIsPlaying(false);
+
+    videoEl.addEventListener('timeupdate', updateTime);
+    videoEl.addEventListener('loadedmetadata', updateDuration);
+    videoEl.addEventListener('play', onPlay);
+    videoEl.addEventListener('pause', onPause);
 
     return () => {
-      // 컴포넌트 언마운트 시 시청 위치 저장 및 인터벌 정리
-      if (videoRef.current && !videoRef.current.paused) {
-        saveWatchPosition(Math.floor(videoRef.current.currentTime));
+      videoEl.removeEventListener('timeupdate', updateTime);
+      videoEl.removeEventListener('loadedmetadata', updateDuration);
+      videoEl.removeEventListener('play', onPlay);
+      videoEl.removeEventListener('pause', onPause);
+    };
+  }, [video]);
+
+  useEffect(() => {
+    if (!video || !videoRef.current) return;
+
+    const videoEl = videoRef.current;
+    const startPlayback = () => {
+      if (savedPosition > 1 && savedPosition < (videoEl.duration || Infinity)) {
+        videoEl.currentTime = savedPosition;
       }
-      if (saveIntervalRef.current) {
-        clearInterval(saveIntervalRef.current);
+      videoEl.play().catch(() => setControlsVisible(true));
+    };
+
+    if (videoEl.readyState >= 1) {
+      startPlayback();
+    } else {
+      videoEl.addEventListener('loadedmetadata', startPlayback, { once: true });
+    }
+  }, [video, savedPosition]);
+
+  useEffect(() => {
+    const videoEl = videoRef.current;
+    if (videoEl) {
+      videoEl.volume = volume;
+      videoEl.muted = volume === 0;
+    }
+  }, [volume]);
+
+  const persistPosition = (time) => {
+    if (!id) return;
+    watchHistoryAPI.savePosition(id, Math.floor(time)).catch(() => {});
+  };
+
+  useEffect(() => {
+    if (!id) return;
+    saveIntervalRef.current = setInterval(() => {
+      if (videoRef.current) {
+        persistPosition(videoRef.current.currentTime || 0);
+      }
+    }, 15000);
+    return () => clearInterval(saveIntervalRef.current);
+  }, [id]);
+
+  useEffect(() => {
+    const handleBeforeUnload = () => {
+      if (videoRef.current) {
+        persistPosition(videoRef.current.currentTime || 0);
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      if (videoRef.current) {
+        persistPosition(videoRef.current.currentTime || 0);
       }
     };
   }, [id]);
 
-  // 비디오 정보 로드
-  const loadVideo = async () => {
-    try {
-      const response = await videoAPI.getVideo(id);
-
-      if (response.data.success) {
-        setVideo(response.data.video);
-
-        // 저장된 시청 위치가 있으면 다이얼로그 표시
-        if (response.data.watchPosition > 0) {
-          setSavedPosition(response.data.watchPosition);
-          setShowResumeDialog(true);
-        } else {
-          startFromBeginning();
-        }
-      }
-
-      setLoading(false);
-    } catch (err) {
-      console.error('영상 로딩 오류:', err);
-      setLoading(false);
-    }
-  };
-
-  // 전체 에피소드 로드
-  const loadAllEpisodes = async () => {
-    try {
-      const response = await videoAPI.getVideos();
-      if (response.data.success) {
-        setAllVideos(response.data.videos);
-      }
-    } catch (err) {
-      console.error('에피소드 로딩 오류:', err);
-    }
-  };
-
-
-  // 이어보기
-  const resumeVideo = () => {
-    setShowResumeDialog(false);
-    if (videoRef.current) {
-      videoRef.current.currentTime = savedPosition;
-      videoRef.current.play();
-    }
-    setupVideoTracking();
-  };
-
-  // 처음부터 보기
-  const startFromBeginning = () => {
-    setShowResumeDialog(false);
-    if (videoRef.current) {
-      videoRef.current.currentTime = 0;
-      videoRef.current.play();
-    }
-    setupVideoTracking();
-  };
-
-  // 비디오 트래킹 설정
-  const setupVideoTracking = () => {
-    // 10초마다 시청 위치 저장
-    saveIntervalRef.current = setInterval(() => {
-      if (videoRef.current && !videoRef.current.paused) {
-        saveWatchPosition(Math.floor(videoRef.current.currentTime));
-      }
-    }, 10000);
-
-    // 비디오 종료 시 처리
-    if (videoRef.current) {
-      videoRef.current.addEventListener('ended', () => {
-        saveWatchPosition(Math.floor(videoRef.current.currentTime));
-      });
-    }
-  };
-
-  // 시청 위치 저장
-  const saveWatchPosition = async (position) => {
-    try {
-      await watchHistoryAPI.savePosition(id, position);
-    } catch (err) {
-      console.error('시청 위치 저장 오류:', err);
-    }
-  };
-
-  // 특정 시간으로 이동
-  const jumpToTime = () => {
-    const hours = parseInt(document.getElementById('jumpHours').value) || 0;
-    const minutes = parseInt(document.getElementById('jumpMinutes').value) || 0;
-    const seconds = parseInt(document.getElementById('jumpSeconds').value) || 0;
-
-    const totalSeconds = hours * 3600 + minutes * 60 + seconds;
-
-    if (videoRef.current && totalSeconds <= videoRef.current.duration) {
-      videoRef.current.currentTime = totalSeconds;
-      saveWatchPosition(totalSeconds);
-    } else {
-      alert('입력한 시간이 영상 길이를 초과합니다.');
-    }
-  };
-
-  // 건너뛰기 (앞/뒤로 이동)
-  const skipTime = (seconds) => {
-    if (videoRef.current) {
-      const newTime = videoRef.current.currentTime + seconds;
-      if (newTime >= 0 && newTime <= videoRef.current.duration) {
-        videoRef.current.currentTime = newTime;
-        saveWatchPosition(Math.floor(newTime));
-        showSkipIndicator(seconds > 0 ? `⏩ ${seconds}초 앞으로` : `⏪ ${Math.abs(seconds)}초 뒤로`);
-      }
-    }
-  };
-
-  // 건너뛰기 인디케이터 표시
-  const showSkipIndicator = (text) => {
-    const existing = document.querySelector('.skip-indicator');
-    if (existing) existing.remove();
-
-    const indicator = document.createElement('div');
-    indicator.className = 'skip-indicator';
-    indicator.textContent = text;
-    indicator.style.cssText = `
-      position: fixed;
-      top: 50%;
-      left: 50%;
-      transform: translate(-50%, -50%);
-      background: rgba(0, 0, 0, 0.8);
-      color: white;
-      padding: 20px 40px;
-      border-radius: 10px;
-      font-size: 1.5rem;
-      z-index: 9999;
-      pointer-events: none;
-      animation: fadeInOut 0.8s ease-in-out;
-    `;
-
-    document.body.appendChild(indicator);
-    setTimeout(() => indicator.remove(), 800);
-  };
-
-  // 키보드 단축키
   useEffect(() => {
-    const handleKeyDown = (event) => {
-      if (!videoRef.current) return;
+    if (!previewVideoRef.current || !video) return;
+    previewVideoRef.current.src = sourceUrl;
+    previewVideoRef.current.load();
+  }, [video, sourceUrl]);
 
-      switch (event.key) {
-        case 'ArrowLeft':
-          event.preventDefault();
-          skipTime(-10);
-          break;
-        case 'ArrowRight':
-          event.preventDefault();
-          skipTime(10);
-          break;
-        case ' ':
-        case 'k':
-          event.preventDefault();
-          if (videoRef.current.paused) {
-            videoRef.current.play();
-            showSkipIndicator('▶ 재생');
-          } else {
-            videoRef.current.pause();
-            showSkipIndicator('⏸ 일시정지');
-          }
-          break;
-        case 'f':
-          event.preventDefault();
-          if (document.fullscreenElement) {
-            document.exitFullscreen();
-          } else {
-            videoRef.current.requestFullscreen();
-          }
-          break;
-        case 'm':
-          event.preventDefault();
-          videoRef.current.muted = !videoRef.current.muted;
-          showSkipIndicator(videoRef.current.muted ? '🔇 음소거' : '🔊 음소거 해제');
-          break;
-        default:
-          break;
+  const handleMouseActivity = () => {
+    setControlsVisible(true);
+    clearTimeout(hideControlsRef.current);
+    hideControlsRef.current = setTimeout(() => setControlsVisible(false), HIDE_DELAY);
+  };
+
+  const togglePlay = () => {
+    if (!videoRef.current) return;
+    if (videoRef.current.paused) {
+      videoRef.current.play();
+    } else {
+      videoRef.current.pause();
+    }
+  };
+
+  const skipTime = (seconds) => {
+    if (!videoRef.current) return;
+    const newTime = Math.min(Math.max(videoRef.current.currentTime + seconds, 0), duration || videoRef.current.duration || 0);
+    videoRef.current.currentTime = newTime;
+  };
+
+  const handleProgressClick = (event) => {
+    if (!progressRef.current || !videoRef.current || !duration) return;
+    const rect = progressRef.current.getBoundingClientRect();
+    const percent = (event.clientX - rect.left) / rect.width;
+    videoRef.current.currentTime = Math.min(Math.max(percent, 0), 1) * duration;
+  };
+
+  const requestPreviewFrame = (time) => {
+    const pv = previewVideoRef.current;
+    const canvas = previewCanvasRef.current;
+    if (!pv || !canvas) return;
+    if (pv.readyState === 0) {
+      pv.addEventListener('loadedmetadata', () => requestPreviewFrame(time), { once: true });
+      return;
+    }
+    previewTargetRef.current = time;
+    if (previewBusyRef.current) return;
+    previewBusyRef.current = true;
+
+    const capture = () => {
+      const ctx = canvas.getContext('2d');
+      canvas.width = 320;
+      canvas.height = 180;
+      ctx.drawImage(pv, 0, 0, canvas.width, canvas.height);
+      setPreviewImage(canvas.toDataURL('image/jpeg'));
+      previewBusyRef.current = false;
+      if (previewTargetRef.current !== time) {
+        requestPreviewFrame(previewTargetRef.current);
       }
     };
 
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, []);
-
-  // 시간 포맷
-  const formatTime = (seconds) => {
-    const hours = Math.floor(seconds / 3600);
-    const minutes = Math.floor((seconds % 3600) / 60);
-    const secs = Math.floor(seconds % 60);
-
-    if (hours > 0) {
-      return `${hours}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-    }
-    return `${minutes}:${String(secs).padStart(2, '0')}`;
+    pv.addEventListener('seeked', capture, { once: true });
+    pv.currentTime = Math.min(Math.max(time, 0), pv.duration || time);
   };
 
-  const formatDuration = (seconds) => {
-    const hours = Math.floor(seconds / 3600);
-    const minutes = Math.floor((seconds % 3600) / 60);
-    const secs = seconds % 60;
+  const handleProgressHover = (event) => {
+    if (!progressRef.current || !duration) return;
+    const rect = progressRef.current.getBoundingClientRect();
+    const clampedX = Math.min(Math.max(event.clientX - rect.left, 0), rect.width);
+    const percent = rect.width === 0 ? 0 : clampedX / rect.width;
+    const time = percent * duration;
+    setHoverState({ position: clampedX, percent, time });
+    requestPreviewFrame(time);
+  };
 
-    if (hours > 0) {
-      return `${hours}h ${minutes}m ${secs}s`;
+  const handleProgressLeave = () => {
+    setHoverState(null);
+  };
+
+  const handleVolume = (event) => {
+    setVolume(Number(event.target.value));
+  };
+
+  const toggleFullscreen = () => {
+    if (!rootRef.current) return;
+    if (!document.fullscreenElement) {
+      rootRef.current.requestFullscreen?.();
+    } else {
+      document.exitFullscreen?.();
     }
-    return `${minutes}m ${secs}s`;
   };
 
   if (loading) {
     return <div className="loading">영상 불러오는 중...</div>;
   }
 
+  if (error) {
+    return <div className="error-message show">{error}</div>;
+  }
+
   if (!video) {
     return <div className="error-message show">비디오를 찾을 수 없습니다.</div>;
   }
 
-  const videoPath = video.file_path || `public/videos/${video.title}.mp4`;
-
   return (
-    <>
-      <style>{`
-        @keyframes fadeInOut {
-          0% { opacity: 0; transform: translate(-50%, -50%) scale(0.8); }
-          30% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
-          70% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
-          100% { opacity: 0; transform: translate(-50%, -50%) scale(0.8); }
-        }
-      `}</style>
+    <div
+      className="cinema-root"
+      ref={rootRef}
+      onMouseMove={handleMouseActivity}
+      onMouseLeave={() => setControlsVisible(false)}
+    >
+      <video
+        ref={videoRef}
+        className="cinema-video"
+        src={sourceUrl}
+        playsInline
+        crossOrigin="anonymous"
+      />
 
-      <nav className="navbar">
-        <div className="nav-container">
-          <h1>OTT 스트리밍</h1>
-          <div className="nav-user">
-            <button onClick={() => navigate('/videos')} className="btn-secondary">
-              ← 목록으로
-            </button>
-            <button onClick={logout} className="btn-secondary">
-              로그아웃
-            </button>
-          </div>
-        </div>
-      </nav>
-
-      <div className="container">
-        <div className="player-container">
-          {/* Hero Section */}
-          <div className="player-hero">
-            <div className="player-hero-content">
-              <h1>{video.title}</h1>
-              <div className="video-meta">
-                <span className="meta-item">
-                  📅 등록일 <span>{new Date(video.upload_date || Date.now()).toLocaleDateString('ko-KR')}</span>
-                </span>
-                <span className="meta-item">
-                  👁 조회수 <span>{(video.view_count || 0).toLocaleString()}</span>
-                </span>
-                <span className="meta-item">
-                  ⏱ <span>{formatDuration(video.duration)}</span>
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Resume Dialog */}
-          {showResumeDialog && (
-            <div className="resume-dialog">
-              <div className="resume-content">
-                <h3>시청 이력 발견</h3>
-                <p>이전에 보던 위치부터 계속 시청하시겠습니까?</p>
-                <div className="resume-time">
-                  <span>{formatTime(savedPosition)}</span> / <span>{formatTime(video.duration)}</span>
-                </div>
-                <div className="progress-bar-container">
-                  <div
-                    className="progress-bar-resume"
-                    style={{ width: `${(savedPosition / video.duration) * 100}%` }}
-                  />
-                </div>
-                <div className="resume-buttons">
-                  <button onClick={resumeVideo} className="btn-primary">
-                    이어보기
-                  </button>
-                  <button onClick={startFromBeginning} className="btn-secondary">
-                    처음부터 보기
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Video Player */}
-          <video
-            ref={videoRef}
-            id="videoPlayer"
-            controls
-            width="100%"
-            onPause={() => {
-              if (videoRef.current) {
-                saveWatchPosition(Math.floor(videoRef.current.currentTime));
-              }
-            }}
+      <div className={`cinema-overlay ${controlsVisible ? 'visible' : ''}`}>
+        <div className="cinema-top">
+          <button
+            className="icon-button"
+            onClick={() => navigate('/videos')}
+            aria-label="뒤로가기"
           >
-            <source src={`${CONFIG.API_BASE_URL}/${videoPath}`} type="video/mp4" />
-            브라우저가 비디오 재생을 지원하지 않습니다.
-          </video>
+            ←
+          </button>
+          <div className="title-overlay">{video.title}</div>
+          <button className="icon-button" onClick={logout}>
+            ⎋
+          </button>
+        </div>
 
-          {/* Video Controls */}
-          <div className="video-controls">
-            <div className="time-jump-controls">
-              <h4>특정 시간으로 이동</h4>
-              <div className="time-input-group">
-                <input type="number" id="jumpHours" min="0" max="23" placeholder="시" className="time-input" />
-                <span>:</span>
-                <input type="number" id="jumpMinutes" min="0" max="59" placeholder="분" className="time-input" />
-                <span>:</span>
-                <input type="number" id="jumpSeconds" min="0" max="59" placeholder="초" className="time-input" />
-                <button onClick={jumpToTime} className="btn-primary">
-                  이동
-                </button>
-              </div>
-              <div className="quick-jump">
-                <button onClick={() => skipTime(-10)} className="btn-secondary">-10초</button>
-                <button onClick={() => skipTime(-30)} className="btn-secondary">-30초</button>
-                <button onClick={() => skipTime(30)} className="btn-secondary">+30초</button>
-                <button onClick={() => skipTime(60)} className="btn-secondary">+1분</button>
-              </div>
+        <div className="cinema-bottom">
+          <div className="progress-area">
+            <div
+              className="progress-track"
+              ref={progressRef}
+              onClick={handleProgressClick}
+              onMouseMove={handleProgressHover}
+              onMouseLeave={handleProgressLeave}
+            >
+              <div
+                className="progress-fill"
+                style={{ width: `${duration ? (currentTime / duration) * 100 : 0}%` }}
+              />
+              {hoverState && (
+                <div
+                  className="progress-hover"
+                  style={{ left: `${hoverState.percent * 100}%` }}
+                />
+              )}
             </div>
+            {hoverState && (
+              <div
+                className="preview-bubble"
+                style={{ left: `${hoverState.percent * 100}%` }}
+              >
+                {previewImage ? (
+                  <img src={previewImage} alt="미리보기" />
+                ) : (
+                  <div className="preview-placeholder">로딩 중...</div>
+                )}
+                <span>{formatTime(hoverState.time)}</span>
+              </div>
+            )}
           </div>
 
-          {/* 줄거리 Section */}
-          <div className="story-section">
-            <h2 className="section-title">줄거리</h2>
-            <div className="story-content">
-              <p>{video.description || '영상에 대한 설명이 없습니다.'}</p>
+          <div className="controls-row">
+            <div className="controls-left">
+              <button className="control-button" onClick={togglePlay}>
+                {isPlaying ? '⏸' : '▶'}
+              </button>
+              <button className="control-button" onClick={() => skipTime(-10)}>
+                ⏪ 10
+              </button>
+              <button className="control-button" onClick={() => skipTime(10)}>
+                10 ⏩
+              </button>
+              <div className="volume-control">
+                <span role="img" aria-label="음량">
+                  🔊
+                </span>
+                <input
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.05"
+                  value={volume}
+                  onChange={handleVolume}
+                />
+              </div>
+              <span className="time-label">
+                {formatTime(currentTime)} / {formatTime(duration)}
+              </span>
+            </div>
+
+            <div className="controls-right">
+              <button className="control-button" onClick={toggleFullscreen}>
+                ⤢
+              </button>
             </div>
           </div>
-
-          {/* 전체회차 Section */}
-          {allVideos.length > 0 && (
-            <div className="episodes-section">
-              <h2 className="section-title">전체회차</h2>
-              <div className="episode-list">
-                {allVideos.map((v) => (
-                  <div
-                    key={v.id}
-                    className={`episode-card ${v.id == id ? 'current' : ''}`}
-                    onClick={() => navigate(`/player/${v.id}`)}
-                  >
-                    <h4>{v.title}</h4>
-                    <p style={{ fontSize: '0.85rem', color: '#999', margin: '5px 0' }}>
-                      {formatDuration(v.duration)}
-                    </p>
-                    <p style={{ fontSize: '0.85rem', color: '#bbb' }}>
-                      {v.description ? v.description.substring(0, 50) + '...' : ''}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
         </div>
       </div>
-    </>
+
+      <video
+        ref={previewVideoRef}
+        className="preview-probe"
+        muted
+        preload="auto"
+        crossOrigin="anonymous"
+        style={{ display: 'none' }}
+      />
+      <canvas ref={previewCanvasRef} style={{ display: 'none' }} />
+    </div>
   );
 };
 

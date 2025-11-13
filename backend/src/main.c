@@ -61,6 +61,9 @@ int main(int argc, char *argv[]) {
     // 시그널 핸들러 설정
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
+#ifndef _WIN32
+    signal(SIGPIPE, SIG_IGN); // prevent abrupt termination when clients drop connections
+#endif
 
     // 환경 설정 불러오기
     printf("[설정] .env 파일에서 설정을 불러오는 중...\n");

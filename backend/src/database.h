@@ -59,6 +59,7 @@ int db_get_user_email(int user_id, char *email, size_t email_size);
 int db_add_video(const char *title, const char *file_path, const char *thumbnail_path, double duration, size_t file_size);
 int db_remove_video(int video_id); // DB에서만 제거
 int db_video_exists_by_path(const char *file_path); // 중복 확인
+int db_update_video_paths(int video_id, const char *file_path, const char *thumbnail_path);
 int db_get_all_videos_detailed(char *result, size_t max_size); // 관리자용 상세 목록
 int scan_and_register_videos(const char *video_dir, const char *thumbnail_dir); // 폴더 스캔 및 등록
 
