@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import AdminNav from './AdminNav';
 import ConfirmModal from './modals/ConfirmModal';
+import CONFIG from '../../config';
 import {
   FilmIcon,
   TrashIcon,
@@ -296,7 +297,7 @@ const AdminVideos = () => {
                         <td className="px-6 py-4 whitespace-nowrap">
                           {video.thumbnail_path ? (
                             <img
-                              src={`http://localhost:8080${video.thumbnail_path}`}
+                              src={`${CONFIG.API_BASE_URL}/${video.thumbnail_path}`}
                               alt={video.title}
                               className="w-20 h-12 object-cover rounded"
                             />

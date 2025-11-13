@@ -3,6 +3,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { videoAPI, watchHistoryAPI } from '../services/api';
 import { logout, getCurrentUser } from '../services/auth';
+import CONFIG from '../config';
 
 const VideoPlayer = () => {
   const { id } = useParams();
@@ -113,7 +114,7 @@ const VideoPlayer = () => {
   // 시청 위치 저장
   const saveWatchPosition = async (position) => {
     try {
-      await watchHistoryAPI.savePosition(currentUser.userId, id, position);
+      await watchHistoryAPI.savePosition(id, position);
     } catch (err) {
       console.error('시청 위치 저장 오류:', err);
     }
@@ -338,7 +339,7 @@ const VideoPlayer = () => {
               }
             }}
           >
-            <source src={`http://localhost:8080/${videoPath}`} type="video/mp4" />
+            <source src={`${CONFIG.API_BASE_URL}/${videoPath}`} type="video/mp4" />
             브라우저가 비디오 재생을 지원하지 않습니다.
           </video>
 

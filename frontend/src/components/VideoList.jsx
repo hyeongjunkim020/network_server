@@ -53,7 +53,7 @@ const VideoList = () => {
 
       // 시청 이력 설정
       if (historyResponse.data.success) {
-        const history = historyResponse.data.videos || [];
+        const history = historyResponse.data.history || [];
         setWatchHistory(history);
       }
 
@@ -126,11 +126,11 @@ const VideoList = () => {
   const VideoCard = ({ video, showContinueWatching = false }) => {
     const watchData = watchHistory.find((h) => h.video_id === video.id);
     const progressPercent = watchData && video.duration > 0
-      ? (watchData.watch_position / video.duration) * 100
+      ? (watchData.position / video.duration) * 100
       : 0;
 
     const remainingTime = watchData && video.duration > 0
-      ? formatDuration(video.duration - watchData.watch_position)
+      ? formatDuration(video.duration - watchData.position)
       : '';
 
     const thumbnailPath = video.thumbnail_path || `public/thumbnails/${video.title}.jpg`;

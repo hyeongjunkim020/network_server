@@ -10,6 +10,7 @@
 #include <sqlite3.h>
 #include "platform/platform_thread.h"
 #include "database.h"
+#include "path_utils.h"
 #include "db_pool.h"
 #include "auth.h"
 
@@ -394,7 +395,7 @@ int db_get_video_list(char *result, size_t max_size) {
 
     if (!result || !g_db_pool) return -1;
 
-    const char *sql = "SELECT video_id, title, description, duration, view_count, upload_date "
+    const char *sql = "SELECT video_id, title, description, duration, view_count, upload_date, thumbnail_path "
                       "FROM videos ORDER BY upload_date DESC";
 
     // DB 풀에서 연결 획득
@@ -418,15 +419,20 @@ int db_get_video_list(char *result, size_t max_size) {
         first = 0;
 
         char video_json[512];
+        char normalized_thumb[512];
+        const char *raw_thumb = (const char *)sqlite3_column_text(stmt, 6);
+        normalize_public_path(raw_thumb, normalized_thumb, sizeof(normalized_thumb), "public/thumbnails");
+
         snprintf(video_json, sizeof(video_json),
                  "{\"video_id\":%d,\"title\":\"%s\",\"description\":\"%s\","
-                 "\"duration\":%d,\"view_count\":%d,\"upload_date\":\"%s\"}",
+                 "\"duration\":%d,\"view_count\":%d,\"upload_date\":\"%s\",\"thumbnail_path\":\"%s\"}",
                  sqlite3_column_int(stmt, 0),
                  sqlite3_column_text(stmt, 1),
                  sqlite3_column_text(stmt, 2) ? (const char *)sqlite3_column_text(stmt, 2) : "",
                  sqlite3_column_int(stmt, 3),
                  sqlite3_column_int(stmt, 4),
-                 sqlite3_column_text(stmt, 5));
+                 sqlite3_column_text(stmt, 5),
+                 normalized_thumb[0] ? normalized_thumb : "");
         strcat(result, video_json);
     }
 
@@ -449,7 +455,7 @@ int db_get_video_info(int video_id, char *result, size_t max_size) {
 
     if (!result || !g_db_pool) return -1;
 
-    const char *sql = "SELECT video_id, title, description, file_path, duration, view_count, upload_date "
+    const char *sql = "SELECT video_id, title, description, file_path, duration, view_count, upload_date, thumbnail_path "
                       "FROM videos WHERE video_id = ?";
 
     // DB 풀에서 연결 획득
@@ -468,16 +474,25 @@ int db_get_video_info(int video_id, char *result, size_t max_size) {
     sqlite3_bind_int(stmt, 1, video_id);
 
     if (sqlite3_step(stmt) == SQLITE_ROW) {
+        char normalized_file[512];
+        char normalized_thumb[512];
+        normalize_public_path((const char *)sqlite3_column_text(stmt, 3),
+                              normalized_file, sizeof(normalized_file), "public/videos");
+        normalize_public_path((const char *)sqlite3_column_text(stmt, 7),
+                              normalized_thumb, sizeof(normalized_thumb), "public/thumbnails");
+
         snprintf(result, max_size,
                  "{\"video_id\":%d,\"title\":\"%s\",\"description\":\"%s\","
-                 "\"file_path\":\"%s\",\"duration\":%d,\"view_count\":%d,\"upload_date\":\"%s\"}",
+                 "\"file_path\":\"%s\",\"duration\":%d,\"view_count\":%d,"
+                 "\"upload_date\":\"%s\",\"thumbnail_path\":\"%s\"}",
                  sqlite3_column_int(stmt, 0),
                  sqlite3_column_text(stmt, 1),
                  sqlite3_column_text(stmt, 2) ? (const char *)sqlite3_column_text(stmt, 2) : "",
-                 sqlite3_column_text(stmt, 3),
+                 normalized_file,
                  sqlite3_column_int(stmt, 4),
                  sqlite3_column_int(stmt, 5),
-                 sqlite3_column_text(stmt, 6));
+                 sqlite3_column_text(stmt, 6),
+                 normalized_thumb[0] ? normalized_thumb : "");
         ret = 0;
     }
 
@@ -1154,9 +1169,23 @@ int db_add_video(const char *title, const char *file_path, const char *thumbnail
         return -1;
     }
 
+    char normalized_file_path[512];
+    normalize_public_path(file_path, normalized_file_path, sizeof(normalized_file_path), "public/videos");
+
+    char normalized_thumb_path[512];
+    if (thumbnail_path && thumbnail_path[0]) {
+        normalize_public_path(thumbnail_path, normalized_thumb_path, sizeof(normalized_thumb_path), "public/thumbnails");
+    } else {
+        normalized_thumb_path[0] = '\0';
+    }
+
     sqlite3_bind_text(stmt, 1, title, -1, SQLITE_STATIC);
-    sqlite3_bind_text(stmt, 2, file_path, -1, SQLITE_STATIC);
-    sqlite3_bind_text(stmt, 3, thumbnail_path, -1, SQLITE_STATIC);
+    sqlite3_bind_text(stmt, 2, normalized_file_path, -1, SQLITE_STATIC);
+    if (normalized_thumb_path[0]) {
+        sqlite3_bind_text(stmt, 3, normalized_thumb_path, -1, SQLITE_STATIC);
+    } else {
+        sqlite3_bind_null(stmt, 3);
+    }
     sqlite3_bind_double(stmt, 4, duration);
     sqlite3_bind_int64(stmt, 5, file_size);
 
@@ -1225,6 +1254,9 @@ int db_video_exists_by_path(const char *file_path) {
 
     if (!file_path || !g_db_pool) return 0;
 
+    char normalized[512];
+    normalize_public_path(file_path, normalized, sizeof(normalized), "public/videos");
+
     const char *sql = "SELECT video_id FROM videos WHERE file_path = ?";
 
     // DB 풀에서 연결 획득
@@ -1234,7 +1266,7 @@ int db_video_exists_by_path(const char *file_path) {
     }
 
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
-        sqlite3_bind_text(stmt, 1, file_path, -1, SQLITE_STATIC);
+        sqlite3_bind_text(stmt, 1, normalized, -1, SQLITE_STATIC);
         if (sqlite3_step(stmt) == SQLITE_ROW) {
             exists = sqlite3_column_int(stmt, 0);
         }
@@ -1279,14 +1311,21 @@ int db_get_all_videos_detailed(char *result, size_t max_size) {
         first = 0;
 
         char video_json[550];
+        char normalized_file[512];
+        char normalized_thumb[512];
+        normalize_public_path((const char *)sqlite3_column_text(stmt, 2),
+                              normalized_file, sizeof(normalized_file), "public/videos");
+        normalize_public_path((const char *)sqlite3_column_text(stmt, 3),
+                              normalized_thumb, sizeof(normalized_thumb), "public/thumbnails");
+
         snprintf(video_json, sizeof(video_json),
                  "{\"video_id\":%d,\"title\":\"%s\",\"file_path\":\"%s\","
                  "\"thumbnail_path\":\"%s\",\"duration\":%.2f,\"file_size\":%lld,"
                  "\"view_count\":%d,\"upload_date\":\"%s\"}",
                  sqlite3_column_int(stmt, 0),
                  sqlite3_column_text(stmt, 1),
-                 sqlite3_column_text(stmt, 2),
-                 sqlite3_column_text(stmt, 3) ? (const char *)sqlite3_column_text(stmt, 3) : "",
+                 normalized_file,
+                 normalized_thumb[0] ? normalized_thumb : "",
                  sqlite3_column_double(stmt, 4),
                  sqlite3_column_int64(stmt, 5),
                  sqlite3_column_int(stmt, 6),
@@ -1444,10 +1483,16 @@ int scan_and_register_videos(const char *video_dir, const char *thumbnail_dir) {
 
         // 전체 경로 생성
         char file_path[512];
-        snprintf(file_path, sizeof(file_path), "%s/%s", video_dir, entry->d_name);
+        if (platform_path_join(video_dir, entry->d_name, file_path, sizeof(file_path)) != 0) {
+            continue;
+        }
+
+        // HTTP 공개 경로
+        char relative_file_path[512];
+        snprintf(relative_file_path, sizeof(relative_file_path), "public/videos/%s", entry->d_name);
 
         // 이미 DB에 있는지 확인
-        if (db_video_exists_by_path(file_path) > 0) {
+        if (db_video_exists_by_path(relative_file_path) > 0) {
             printf("[스캔] 이미 등록됨: %s\n", entry->d_name);
             continue;
         }
@@ -1459,19 +1504,6 @@ int scan_and_register_videos(const char *video_dir, const char *thumbnail_dir) {
             continue;
         }
 
-        // 썸네일 경로 생성
-        char thumb_path[512];
-        snprintf(thumb_path, sizeof(thumb_path), "%s/%s.jpg", thumbnail_dir, entry->d_name);
-
-        // 썸네일 생성 (generate_thumbnail_auto는 디렉토리를 받으므로 파일명을 전달)
-        if (generate_thumbnail_auto(file_path, thumbnail_dir) != 0) {
-            fprintf(stderr, "[Warning] 썸네일 생성 실패: %s\n", file_path);
-            thumb_path[0] = '\0'; // 썸네일 없이 진행
-        }
-
-        // 비디오 길이 추출
-        double duration = get_video_duration_safe(file_path);
-
         // 제목 생성 (확장자 제거)
         char title[256];
         strncpy(title, entry->d_name, sizeof(title) - 1);
@@ -1479,8 +1511,21 @@ int scan_and_register_videos(const char *video_dir, const char *thumbnail_dir) {
         char *dot = strrchr(title, '.');
         if (dot) *dot = '\0';
 
+        // 썸네일 경로 생성
+        char thumb_relative[512];
+        snprintf(thumb_relative, sizeof(thumb_relative), "public/thumbnails/%s.jpg", title);
+
+        // 썸네일 생성 (generate_thumbnail_auto는 디렉토리를 받으므로 파일명을 전달)
+        if (generate_thumbnail_auto(file_path, thumbnail_dir) != 0) {
+            fprintf(stderr, "[Warning] 썸네일 생성 실패: %s\n", file_path);
+            thumb_relative[0] = '\0'; // 썸네일 없이 진행
+        }
+
+        // 비디오 길이 추출
+        double duration = get_video_duration_safe(file_path);
+
         // DB에 등록
-        if (db_add_video(title, file_path, thumb_path, duration, file_stat.st_size) > 0) {
+        if (db_add_video(title, relative_file_path, thumb_relative, duration, file_stat.st_size) > 0) {
             count++;
             printf("[스캔] 새 비디오 등록: %s (%.1fMB, %.1f초)\n",
                    title, file_stat.st_size / (1024.0 * 1024.0), duration);

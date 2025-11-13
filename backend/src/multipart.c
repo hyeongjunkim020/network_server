@@ -14,6 +14,7 @@
 #include "auth.h"
 #include "api.h"
 #include "database.h"
+#include "path_utils.h"
 
 typedef struct {
     char *name;
@@ -359,18 +360,22 @@ int handle_upload_multipart(socket_t client_socket, const char *content_type, co
 
     // 썸네일 생성
     char video_path[512];
-    snprintf(video_path, sizeof(video_path), "%s\\%s", g_config.upload_dir, saved_filename);
+    if (platform_path_join(g_config.upload_dir, saved_filename, video_path, sizeof(video_path)) != 0) {
+        const char *error = "{\"success\":false,\"message\":\"비디오 경로 생성 실패\"}";
+        send_json_response(client_socket, 500, error, strlen(error));
+        free_multipart_form(form);
+        return -1;
+    }
 
     extern int generate_thumbnail_auto(const char*, const char*);
     char thumbnail_path[256] = "";
     if (generate_thumbnail_auto(video_path, g_config.thumbnail_dir) == 0) {
-        // 썸네일 파일명 추출
-        char *base = strrchr(saved_filename, '.');
-        if (base) {
-            strncpy(thumbnail_path, saved_filename, base - saved_filename);
-            thumbnail_path[base - saved_filename] = '\0';
-            strcat(thumbnail_path, ".jpg");
-        }
+        char base_name[256];
+        strncpy(base_name, saved_filename, sizeof(base_name) - 1);
+        base_name[sizeof(base_name) - 1] = '\0';
+        char *dot = strrchr(base_name, '.');
+        if (dot) *dot = '\0';
+        snprintf(thumbnail_path, sizeof(thumbnail_path), "public/thumbnails/%s.jpg", base_name);
     }
 
     // 비디오 길이 가져오기

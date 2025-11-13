@@ -17,6 +17,7 @@
 #include "database.h"
 #include "thumbnail.h"
 #include "config.h"
+#include "path_utils.h"
 
 // 관리자 핸들러 함수 선언
 int handle_admin_get_users_secure(socket_t client_socket, const char *request);
@@ -257,12 +258,11 @@ int handle_get_video_info_secure(socket_t client_socket, const char *body, const
         return -1;
     }
 
-    // 비디오 ID 안전하게 파싱
-    char vid_str[32];
-    if (parse_json_string_safe(body, "videoId", vid_str, sizeof(vid_str)) != 0) {
-        video_id = atoi(body); // 대체 방법
-    } else {
-        video_id = atoi(vid_str);
+    // 비디오 ID 파싱
+    if (json_parse_int(body, "videoId", &video_id) != 0 || video_id <= 0) {
+        const char *error = "{\"success\":false,\"message\":\"Invalid video ID\"}";
+        send_json_response(client_socket, 400, error, strlen(error));
+        return -1;
     }
 
     // 비디오 정보 가져오기
@@ -303,18 +303,22 @@ int handle_delete_video_secure(socket_t client_socket, const char *body, const c
         return send_server_error_response(client_socket, "Failed to delete video");
     }
 
-    // 실제 파일 삭제 (경로 검증 포함)
+    extern server_config_t g_config;
+
+    // 실제 파일 삭제 (경로 변환 포함)
     if (file_path[0]) {
-        char safe_path[512];
-        if (validate_path(file_path, safe_path, sizeof(safe_path)) == 0) {
-            platform_delete_file(safe_path);
+        char resolved_path[512];
+        if (resolve_public_storage_path(file_path, "public/videos", g_config.upload_dir,
+                                        resolved_path, sizeof(resolved_path)) == 0) {
+            platform_delete_file(resolved_path);
         }
     }
 
     if (thumb_path[0]) {
-        char safe_path[512];
-        if (validate_path(thumb_path, safe_path, sizeof(safe_path)) == 0) {
-            platform_delete_file(safe_path);
+        char resolved_thumb[512];
+        if (resolve_public_storage_path(thumb_path, "public/thumbnails", g_config.thumbnail_dir,
+                                        resolved_thumb, sizeof(resolved_thumb)) == 0) {
+            platform_delete_file(resolved_thumb);
         }
     }
 
@@ -346,15 +350,13 @@ int handle_rename_video_secure(socket_t client_socket, const char *body, const c
     }
 
     // 요청 파싱
-    char vid_str[32];
-    if (parse_json_string_safe(body, "videoId", vid_str, sizeof(vid_str)) != 0 ||
-        parse_json_string_safe(body, "newTitle", new_title, sizeof(new_title)) != 0) {
-
+    if (json_parse_int(body, "videoId", &video_id) != 0 ||
+        parse_json_string_safe(body, "newTitle", new_title, sizeof(new_title)) != 0 ||
+        video_id <= 0) {
         const char *error = "{\"success\":false,\"message\":\"Invalid request\"}";
         send_json_response(client_socket, 400, error, strlen(error));
         return -1;
     }
-    video_id = atoi(vid_str);
 
     // 데이터베이스 업데이트
     if (db_rename_video(video_id, new_title) != 0) {
@@ -713,6 +715,10 @@ int handle_continue_watching_secure(socket_t client_socket, const char *request)
         const char *description = (const char*)sqlite3_column_text(stmt, 2);
         const char *file_path = (const char*)sqlite3_column_text(stmt, 3);
         const char *thumbnail_path = (const char*)sqlite3_column_text(stmt, 4);
+        char normalized_file[512];
+        char normalized_thumb[512];
+        normalize_public_path(file_path, normalized_file, sizeof(normalized_file), "public/videos");
+        normalize_public_path(thumbnail_path, normalized_thumb, sizeof(normalized_thumb), "public/thumbnails");
         int duration = sqlite3_column_int(stmt, 5);
         int position = sqlite3_column_int(stmt, 6);
         const char *last_watched = (const char*)sqlite3_column_text(stmt, 7);
@@ -723,7 +729,8 @@ int handle_continue_watching_secure(socket_t client_socket, const char *request)
                           "\"duration\":%d,\"position\":%d,\"last_watched\":\"%s\","
                           "\"progress\":%.1f}",
                           video_id, title ? title : "", description ? description : "",
-                          file_path ? file_path : "", thumbnail_path ? thumbnail_path : "",
+                          normalized_file[0] ? normalized_file : "",
+                          normalized_thumb[0] ? normalized_thumb : "",
                           duration, position, last_watched ? last_watched : "",
                           duration > 0 ? (position * 100.0 / duration) : 0.0);
     }

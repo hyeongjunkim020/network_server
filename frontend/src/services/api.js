@@ -44,14 +44,21 @@ export const videoAPI = {
   getVideos: () => api.get('/api/videos'),
 
   // 특정 비디오 정보 조회
-  getVideoInfo: (id) => api.post('/api/video/info', { video_id: id }),
-  getVideo: (id) => api.post('/api/video/info', { video_id: id }), // getVideoInfo 별칭
+  getVideoInfo: (id) => api.post('/api/video/info', { videoId: Number(id) }),
+  getVideo: (id) => api.post('/api/video/info', { videoId: Number(id) }), // getVideoInfo 별칭
 
   // 비디오 제목 변경
-  renameVideo: (id, title) => api.put('/api/video/rename', { video_id: id, title }),
+  renameVideo: (id, newTitle) =>
+    api.put('/api/video/rename', {
+      videoId: Number(id),
+      newTitle,
+    }),
 
   // 비디오 삭제
-  deleteVideo: (id) => api.delete('/api/video/delete', { data: { video_id: id } }),
+  deleteVideo: (id) =>
+    api.delete('/api/video/delete', {
+      data: { videoId: Number(id) },
+    }),
 
   // 비디오 진행률 가져오기
   getProgress: (id) => api.get(`/api/videos/${id}/progress`),
@@ -67,7 +74,10 @@ export const watchHistoryAPI = {
 
   // 시청 위치 저장
   savePosition: (videoId, position) =>
-    api.post('/api/watch/save', { video_id: videoId, position }),
+    api.post('/api/watch/save', {
+      videoId: Number(videoId),
+      position,
+    }),
 
   // 이어보기 목록 조회
   getContinueWatching: () => api.get('/api/continue-watching'),
