@@ -1,5 +1,5 @@
 /*
- * Database Header (SQLite3)
+ * 데이터베이스 헤더 (SQLite3)
  * MySQL에서 SQLite3로 변환된 데이터베이스 헤더
  */
 
@@ -27,7 +27,7 @@ int db_delete_video(int video_id, char *file_path, size_t path_size, char *thumb
 int db_rename_video(int video_id, const char *new_title);
 
 // 시청 이력 관련
-int db_save_watch_history(int user_id, int video_id, int position);
+int db_save_watch_history(int user_id, int video_id, double position);
 int db_get_watch_position(int user_id, int video_id);
 int db_get_user_watch_history(int user_id, char *result, size_t max_size);
 
@@ -35,7 +35,7 @@ int db_get_user_watch_history(int user_id, char *result, size_t max_size);
 int db_get_recommendations(int user_id, char *result, size_t max_size);
 
 // 세션 관련
-typedef struct session_s session_t;  // Forward declaration
+typedef struct session_s session_t;  // 전방 선언
 int db_save_session(const session_t *session);
 int db_load_session(const char *session_id, session_t *session);
 int db_delete_session(const char *session_id);

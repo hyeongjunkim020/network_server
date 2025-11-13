@@ -2,6 +2,7 @@
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { isAuthenticated } from './services/auth';
 import Login from './components/Login';
+import Register from './components/Register';
 import VideoList from './components/VideoList';
 import VideoPlayer from './components/VideoPlayer';
 import FileManager from './components/FileManager';
@@ -33,6 +34,16 @@ function App() {
           element={
             <LoginRedirect>
               <Login />
+            </LoginRedirect>
+          }
+        />
+
+        {/* 회원가입 페이지 */}
+        <Route
+          path="/register"
+          element={
+            <LoginRedirect>
+              <Register />
             </LoginRedirect>
           }
         />

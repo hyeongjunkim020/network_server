@@ -41,41 +41,38 @@ api.interceptors.response.use(
 // 비디오 API
 export const videoAPI = {
   // 전체 비디오 목록 조회
-  getVideos: () => api.get('/videos'),
+  getVideos: () => api.get('/api/videos'),
 
   // 특정 비디오 정보 조회
-  getVideo: (id) => api.get(`/video/${id}`),
+  getVideoInfo: (id) => api.post('/api/video/info', { video_id: id }),
 
   // 비디오 제목 변경
-  renameVideo: (id, title) => api.put(`/video/${id}/rename`, { title }),
+  renameVideo: (id, title) => api.put('/api/video/rename', { video_id: id, title }),
 
   // 비디오 삭제
-  deleteVideo: (id) => api.delete(`/video/${id}`),
+  deleteVideo: (id) => api.delete('/api/video/delete', { data: { video_id: id } }),
+
+  // 비디오 진행률 가져오기
+  getProgress: (id) => api.get(`/api/videos/${id}/progress`),
+
+  // 비디오 진행률 저장
+  saveProgress: (id, position) => api.post(`/api/videos/${id}/progress`, { position }),
 };
 
 // 시청 이력 API
 export const watchHistoryAPI = {
-  // 사용자 시청 이력 조회
-  getHistory: (userId) => api.get(`/watch-history/${userId}`),
+  // 시청 이력 조회
+  getHistory: () => api.get('/api/watch/history'),
 
   // 시청 위치 저장
-  savePosition: (userId, videoId, position) =>
-    api.post('/watch-history', { userId, videoId, position }),
-};
+  savePosition: (videoId, position) =>
+    api.post('/api/watch/save', { video_id: videoId, position }),
 
-// 추천 API
-export const recommendationAPI = {
-  // 사용자 맞춤 추천 영상
-  getRecommendations: (userId) => api.get(`/recommendations/${userId}`),
-};
+  // 이어보기 목록 조회
+  getContinueWatching: () => api.get('/api/continue-watching'),
 
-// 파일 API
-export const fileAPI = {
-  // 파일 목록 조회
-  listFiles: (path = 'public') => api.get('/files', { params: { path } }),
-
-  // 파일 통계
-  getStats: () => api.get('/files/stats'),
+  // 전체 시청 기록
+  getFullHistory: () => api.get('/api/history'),
 };
 
 // 업로드 API
@@ -85,7 +82,7 @@ export const uploadAPI = {
     const formData = new FormData();
     formData.append('video', file);
 
-    return api.post('/upload', formData, {
+    return api.post('/api/upload', formData, {
       headers: {
         'Content-Type': 'multipart/form-data',
       },
@@ -97,18 +94,15 @@ export const uploadAPI = {
       },
     });
   },
+};
 
-  // YouTube 다운로드 및 업로드
-  uploadYouTube: (url, onProgress) => {
-    return api.post('/upload/youtube', { url }, {
-      onDownloadProgress: (progressEvent) => {
-        const percentCompleted = Math.round(
-          (progressEvent.loaded * 100) / progressEvent.total
-        );
-        onProgress && onProgress(percentCompleted);
-      },
-    });
-  },
+// 파일 관리 API
+export const fileAPI = {
+  // 파일 목록 조회
+  listFiles: (path) => api.get('/api/files', { params: { path } }),
+
+  // 파일 통계 조회
+  getStats: () => api.get('/api/files/stats'),
 };
 
 export default api;

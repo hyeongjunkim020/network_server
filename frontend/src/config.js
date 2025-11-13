@@ -4,12 +4,11 @@
 export const CONFIG = {
   // API Configuration
   API_BASE_URL: import.meta.env.VITE_API_URL || 'http://localhost:8080',
-  API_PATH: '/api',
   API_TIMEOUT: parseInt(import.meta.env.VITE_API_TIMEOUT) || 30000,
 
-  // Full API endpoint
+  // Full API endpoint (이미 백엔드가 /api 포함)
   get API_ENDPOINT() {
-    return `${this.API_BASE_URL}${this.API_PATH}`;
+    return this.API_BASE_URL;
   },
 
   // WebSocket Configuration (if needed in future)
@@ -38,18 +37,11 @@ const validateConfig = () => {
   const missing = required.filter(key => !CONFIG[key]);
 
   if (missing.length > 0) {
-    console.error('Missing required configuration:', missing.join(', '));
-    console.error('Please check your .env file');
+    console.error('필수 설정 항목 누락:', missing.join(', '));
+    console.error('.env 파일을 확인해주세요');
   }
 
-  // Log configuration in development
-  if (import.meta.env.DEV) {
-    console.log('Frontend Configuration:', {
-      API_ENDPOINT: CONFIG.API_ENDPOINT,
-      API_TIMEOUT: CONFIG.API_TIMEOUT,
-      MAX_UPLOAD_SIZE: CONFIG.MAX_UPLOAD_SIZE,
-    });
-  }
+  // 개발 환경에서도 로그 비활성화 (보안 향상)
 };
 
 validateConfig();

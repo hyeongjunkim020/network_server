@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { videoAPI, watchHistoryAPI } from '../services/api';
 import { logout, getCurrentUser, isAdmin as checkIsAdmin } from '../services/auth';
+import CONFIG from '../config';
 
 const VideoList = () => {
   const navigate = useNavigate();
@@ -34,41 +35,32 @@ const VideoList = () => {
     try {
       setLoading(true);
 
-      // 비디오 목록과 시청 이력 병렬 로드
-      const [videosResponse, historyResponse] = await Promise.all([
+      // 비디오 목록, 시청 이력, 이어보기 목록 병렬 로드
+      const [videosResponse, historyResponse, continueResponse] = await Promise.all([
         videoAPI.getVideos(),
-        watchHistoryAPI.getHistory(currentUser.userId),
+        watchHistoryAPI.getHistory(),
+        watchHistoryAPI.getContinueWatching(),
       ]);
 
       if (videosResponse.data.success) {
         setVideos(videosResponse.data.videos);
+      }
 
-        // 시청 이력 설정
-        const history = historyResponse.data.history || [];
+      // 시청 이력 설정
+      if (historyResponse.data.success) {
+        const history = historyResponse.data.videos || [];
         setWatchHistory(history);
+      }
 
-        // 이어보기 목록 생성 (1% ~ 95% 시청)
-        const incomplete = videosResponse.data.videos
-          .filter((video) => {
-            const watchData = history.find((h) => h.video_id === video.id);
-            if (!watchData || !video.duration) return false;
-
-            const progressPercent = (watchData.watch_position / video.duration) * 100;
-            return progressPercent > 1 && progressPercent < 95;
-          })
-          .sort((a, b) => {
-            const watchA = history.find((h) => h.video_id === a.id);
-            const watchB = history.find((h) => h.video_id === b.id);
-            return new Date(watchB.watch_date) - new Date(watchA.watch_date);
-          });
-
-        setContinueWatching(incomplete);
+      // 이어보기 목록 설정 (백엔드 API 사용)
+      if (continueResponse.data.success) {
+        setContinueWatching(continueResponse.data.videos || []);
       }
 
       setLoading(false);
     } catch (err) {
-      console.error('Error loading videos:', err);
-      setError('Unable to connect to server');
+      console.error('영상 로딩 오류:', err);
+      setError('서버에 연결할 수 없습니다');
       setLoading(false);
     }
   };
@@ -94,7 +86,7 @@ const VideoList = () => {
         alert('제목 변경에 실패했습니다: ' + (response.data.message || '알 수 없는 오류'));
       }
     } catch (err) {
-      console.error('Error renaming video:', err);
+      console.error('영상 이름 변경 오류:', err);
       alert('서버와 연결할 수 없습니다.');
     }
   };
@@ -115,7 +107,7 @@ const VideoList = () => {
         alert('영상 삭제에 실패했습니다: ' + (response.data.message || '알 수 없는 오류'));
       }
     } catch (err) {
-      console.error('Error deleting video:', err);
+      console.error('영상 삭제 오류:', err);
       alert('서버와 연결할 수 없습니다.');
     }
   };
@@ -137,7 +129,7 @@ const VideoList = () => {
       <div className="video-card" onClick={() => playVideo(video.id)}>
         <div className="video-thumbnail">
           <img
-            src={`http://localhost:8080/${thumbnailPath}`}
+            src={`${CONFIG.API_BASE_URL}/${thumbnailPath}`}
             alt={video.title}
             onError={(e) => {
               e.target.onerror = null;
@@ -170,7 +162,7 @@ const VideoList = () => {
 
         <div className="video-card-content">
           <h3>{video.title}</h3>
-          <p>{video.description || 'No description available'}</p>
+          <p>{video.description || '설명이 없습니다'}</p>
 
           {showContinueWatching && progressPercent > 0 && (
             <div className="progress-info">
@@ -187,7 +179,7 @@ const VideoList = () => {
                 e.stopPropagation();
                 renameVideo(video.id, video.title);
               }}
-              title="Rename video"
+              title="영상 이름 변경"
             >
               ✏️
             </button>
@@ -197,7 +189,7 @@ const VideoList = () => {
                 e.stopPropagation();
                 deleteVideo(video.id, video.title);
               }}
-              title="Delete video"
+              title="영상 삭제"
             >
               ×
             </button>
@@ -223,7 +215,7 @@ const VideoList = () => {
     <>
       <nav className={`navbar ${scrolled ? 'scrolled' : ''}`}>
         <div className="nav-container">
-          <h1>OTT Streaming</h1>
+          <h1>OTT 스트리밍</h1>
           <div className="nav-user">
             <span>{currentUser.username}</span>
             {isAdmin && (
@@ -231,11 +223,11 @@ const VideoList = () => {
                 onClick={() => navigate('/upload')}
                 className="btn-primary"
               >
-                ⬆️ Upload
+                ⬆️ 업로드
               </button>
             )}
             <button onClick={logout} className="btn-secondary">
-              Logout
+              로그아웃
             </button>
           </div>
         </div>
@@ -268,7 +260,7 @@ const VideoList = () => {
           </div>
         </section>
 
-        {loading && <div className="loading">Loading videos...</div>}
+        {loading && <div className="loading">영상 불러오는 중...</div>}
 
         {error && <div className="error-message show">{error}</div>}
       </div>

@@ -3,5 +3,4 @@
 @tailwind components;
 @tailwind utilities;
 
-/* 기존 스타일 임포트 - Netflix 스타일 */
-@import '../../style.css';
+/* Netflix 스타일은 main.jsx에서 직접 import */

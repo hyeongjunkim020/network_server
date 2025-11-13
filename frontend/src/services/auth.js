@@ -34,7 +34,7 @@ axios.interceptors.response.use(
 // 로그인
 export const login = async (username, password) => {
   try {
-    const response = await axios.post(`${CONFIG.API_ENDPOINT}/login`, {
+    const response = await axios.post(`${CONFIG.API_ENDPOINT}/api/login`, {
       username,
       password,
     });
@@ -55,7 +55,7 @@ export const login = async (username, password) => {
         const payload = JSON.parse(atob(tokenParts[1]));
         localStorage.setItem('tokenExpiry', payload.exp);
       } catch (e) {
-        console.error('Error decoding token:', e);
+        console.error('토큰 디코딩 오류:', e);
       }
 
       return { success: true, user: data };
@@ -63,10 +63,10 @@ export const login = async (username, password) => {
 
     return { success: false, message: data.message };
   } catch (error) {
-    console.error('Login error:', error);
+    console.error('로그인 오류:', error);
     return {
       success: false,
-      message: error.response?.data?.message || 'Unable to connect to server'
+      message: error.response?.data?.message || '서버에 연결할 수 없습니다'
     };
   }
 };
@@ -96,7 +96,7 @@ export const isAuthenticated = () => {
   return true;
 };
 
-// Refresh token if needed (called before API requests)
+// 토큰 유효성 확인 (갱신 기능 제거 - 백엔드 미지원)
 export const refreshTokenIfNeeded = async () => {
   const expiry = localStorage.getItem('tokenExpiry');
   if (!expiry) return false;
@@ -104,28 +104,10 @@ export const refreshTokenIfNeeded = async () => {
   const now = Math.floor(Date.now() / 1000);
   const timeUntilExpiry = parseInt(expiry) - now;
 
-  // Refresh if less than 5 minutes until expiry
-  if (timeUntilExpiry < 300) {
-    try {
-      const response = await axios.post(`${CONFIG.API_ENDPOINT}/refresh-token`, {
-        sessionId: localStorage.getItem('sessionId')
-      });
-
-      if (response.data.success) {
-        localStorage.setItem('jwtToken', response.data.token);
-
-        // Update expiry
-        const tokenParts = response.data.token.split('.');
-        const payload = JSON.parse(atob(tokenParts[1]));
-        localStorage.setItem('tokenExpiry', payload.exp);
-
-        return true;
-      }
-    } catch (error) {
-      console.error('Token refresh failed:', error);
-      logout();
-      return false;
-    }
+  // 토큰 만료 시 로그아웃
+  if (timeUntilExpiry <= 0) {
+    logout();
+    return false;
   }
 
   return true;

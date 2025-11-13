@@ -3,10 +3,19 @@
 env.conf
 env.conf.mk
 env.conf.backup
+.env
+backend/.env
+frontend/.env
 
 # Build artifacts
 build/
 bin/
+cmake-build-*/
+**/cmake-build-*/
+backend/cmake-build-*/
+backend/build/
+CMakeFiles/
+CMakeCache.txt
 *.o
 *.exe
 *.dll
@@ -21,8 +30,11 @@ mysql_data/
 # Temporary files
 temp/
 *.tmp
-*.log
+**/*.log
+logs/
+**/logs/
 *.bak
+*.log.*
 
 # IDE and editors
 .vscode/
@@ -34,7 +46,7 @@ temp/
 *~
 
 # OS
-.DS_Store
+**/.DS_Store
 Thumbs.db
 desktop.ini
 *.lnk
@@ -42,11 +54,15 @@ desktop.ini
 # Node modules (if any)
 node_modules/
 package-lock.json
-
-# Video files (too large for GitHub)
+settings.local.json
+# Video and media files (too large for GitHub)
 public/videos/*.mp4
 public/videos/*.avi
 public/videos/*.mkv
+public/videos/*.mov
+public/videos/*.webm
+public/thumbnails/*.jpg
+public/thumbnails/*.png
 
 # Other
 *.zip

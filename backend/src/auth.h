@@ -1,65 +1,66 @@
 /*
- * Authentication and Security Module
- * JWT Token Management and Password Hashing
+ * 인증 및 보안 모듈
+ * JWT 토큰 관리 및 비밀번호 해싱
  */
 
 #ifndef AUTH_H
 #define AUTH_H
 
 #include <time.h>
+#include "bcrypt/crypt_blowfish.h"
 
-// JWT Token structure
-typedef struct {
+// JWT 토큰 구조체
+typedef struct jwt_token_s {
     char *token;
     int user_id;
     int is_admin;
     time_t expires_at;
 } jwt_token_t;
 
-// Session structure
-typedef struct {
-    char session_id[65];  // 64 chars + null terminator
+// 세션 구조체
+typedef struct session_s {
+    char session_id[65];  // 64자 + null 종료 문자
     int user_id;
     int is_admin;
     time_t created_at;
     time_t expires_at;
-    char ip_address[46];  // Support IPv6
+    char ip_address[46];  // IPv6 지원
 } session_t;
 
-// Password hashing functions
+// 비밀번호 해싱 함수
 int hash_password(const char *password, char *hash, size_t hash_size);
 int verify_password(const char *password, const char *hash);
 
-// JWT functions
+// JWT 함수
 char* generate_jwt_token(int user_id, int is_admin);
 int validate_jwt_token(const char *token, jwt_token_t *decoded);
 int extract_token_from_header(const char *auth_header, char *token, size_t token_size);
 
-// Session management
+// 세션 관리
 int create_session(int user_id, int is_admin, const char *ip_address, session_t *session);
 int validate_session(const char *session_id, session_t *session);
 int delete_session(const char *session_id);
 int cleanup_expired_sessions(void);
 
-// Security utilities
+// 보안 유틸리티
 int validate_path(const char *path, char *safe_path, size_t safe_path_size);
 int sanitize_filename(const char *filename, char *safe_filename, size_t safe_size);
 int generate_secure_random(char *buffer, size_t size);
 int is_safe_command_arg(const char *arg);
 
-// Rate limiting
+// 요청 속도 제한
 int check_rate_limit(const char *ip_address);
 int increment_rate_limit(const char *ip_address);
 
-// CORS and security headers
+// CORS 및 보안 헤더
 void add_security_headers(char *response, size_t response_size);
 void add_cors_headers(char *response, size_t response_size);
 
-// Configuration loading
+// 설정 파일 로딩
 int load_env_config(void);
 
-// Global configuration structure
-typedef struct {
+// 전역 설정 구조체
+typedef struct server_config_s {
     char jwt_secret[256];
     int jwt_expiry_seconds;
     int bcrypt_rounds;

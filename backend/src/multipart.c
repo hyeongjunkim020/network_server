@@ -1,14 +1,17 @@
 /*
- * Multipart Form Data Parser
- * Handles file uploads with multipart/form-data
+ * 멀티파트 폼 데이터 파서
+ * multipart/form-data를 사용한 파일 업로드 처리
+ * 크로스 플랫폼 버전 (Windows, macOS, Linux)
  */
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <windows.h>
+#include "platform/platform_network.h"
+#include "platform/platform_fs.h"
 #include "auth.h"
+#include "api.h"
 
 typedef struct {
     char *name;
@@ -25,15 +28,15 @@ typedef struct {
 } multipart_form_t;
 
 /*
- * Extract boundary from Content-Type header
+ * Content-Type 헤더에서 boundary 추출
  */
 static int extract_boundary(const char *content_type, char *boundary, size_t boundary_size) {
     const char *boundary_str = strstr(content_type, "boundary=");
     if (!boundary_str) return -1;
 
-    boundary_str += 9; // Skip "boundary="
+    boundary_str += 9; // "boundary=" 건너뛰기
 
-    // Skip quotes if present
+    // 따옴표가 있으면 건너뛰기
     if (*boundary_str == '"') {
         boundary_str++;
         const char *end = strchr(boundary_str, '"');
@@ -47,7 +50,7 @@ static int extract_boundary(const char *content_type, char *boundary, size_t bou
             boundary[boundary_size - 1] = '\0';
         }
     } else {
-        // Copy until whitespace or end
+        // 공백 또는 끝까지 복사
         size_t i = 0;
         while (boundary_str[i] && boundary_str[i] != ' ' && boundary_str[i] != '\r' &&
                boundary_str[i] != '\n' && i < boundary_size - 1) {
@@ -61,14 +64,14 @@ static int extract_boundary(const char *content_type, char *boundary, size_t bou
 }
 
 /*
- * Parse multipart headers
+ * 멀티파트 헤더 파싱
  */
 static int parse_multipart_headers(const char *headers, multipart_field_t *field) {
-    // Parse Content-Disposition
+    // Content-Disposition 파싱
     const char *disp = strstr(headers, "Content-Disposition:");
     if (!disp) return -1;
 
-    // Extract field name
+    // 필드 이름 추출
     const char *name_str = strstr(disp, "name=\"");
     if (name_str) {
         name_str += 6;
@@ -81,7 +84,7 @@ static int parse_multipart_headers(const char *headers, multipart_field_t *field
         }
     }
 
-    // Extract filename if present
+    // 파일명이 있으면 추출
     const char *filename_str = strstr(disp, "filename=\"");
     if (filename_str) {
         filename_str += 10;
@@ -92,7 +95,7 @@ static int parse_multipart_headers(const char *headers, multipart_field_t *field
             strncpy(field->filename, filename_str, len);
             field->filename[len] = '\0';
 
-            // Sanitize filename
+            // 파일명 정제
             char safe_filename[256];
             if (sanitize_filename(field->filename, safe_filename, sizeof(safe_filename)) == 0) {
                 free(field->filename);
@@ -101,7 +104,7 @@ static int parse_multipart_headers(const char *headers, multipart_field_t *field
         }
     }
 
-    // Extract Content-Type if present
+    // Content-Type이 있으면 추출
     const char *type_str = strstr(headers, "Content-Type:");
     if (type_str) {
         type_str += 14;
@@ -120,55 +123,55 @@ static int parse_multipart_headers(const char *headers, multipart_field_t *field
 }
 
 /*
- * Parse multipart/form-data
+ * multipart/form-data 파싱
  */
 multipart_form_t* parse_multipart(const char *content_type, const char *body, size_t body_len) {
     char boundary[256];
     char delimiter[260];
     char end_delimiter[260];
 
-    // Extract boundary
+    // boundary 추출
     if (extract_boundary(content_type, boundary, sizeof(boundary)) != 0) {
         return NULL;
     }
 
-    // Create boundary delimiters
+    // boundary 구분자 생성
     snprintf(delimiter, sizeof(delimiter), "--%s\r\n", boundary);
     snprintf(end_delimiter, sizeof(end_delimiter), "--%s--", boundary);
 
-    // Initialize form
+    // 폼 초기화
     multipart_form_t *form = (multipart_form_t*)calloc(1, sizeof(multipart_form_t));
     form->field_capacity = 10;
     form->fields = (multipart_field_t*)calloc(form->field_capacity, sizeof(multipart_field_t));
 
-    // Parse fields
+    // 필드 파싱
     const char *pos = body;
     const char *end = body + body_len;
 
     while (pos < end) {
-        // Find next boundary
+        // 다음 boundary 찾기
         const char *boundary_start = strstr(pos, delimiter);
         if (!boundary_start) break;
 
         pos = boundary_start + strlen(delimiter);
 
-        // Check for end boundary
+        // 종료 boundary 확인
         if (strncmp(pos - strlen(delimiter), end_delimiter, strlen(end_delimiter)) == 0) {
             break;
         }
 
-        // Find headers end
+        // 헤더 끝 찾기
         const char *headers_end = strstr(pos, "\r\n\r\n");
         if (!headers_end) break;
 
-        // Parse headers
+        // 헤더 파싱
         char headers[1024];
         size_t headers_len = headers_end - pos;
         if (headers_len >= sizeof(headers)) headers_len = sizeof(headers) - 1;
         strncpy(headers, pos, headers_len);
         headers[headers_len] = '\0';
 
-        // Create new field
+        // 새 필드 생성
         if (form->field_count >= form->field_capacity) {
             form->field_capacity *= 2;
             form->fields = (multipart_field_t*)realloc(form->fields,
@@ -178,23 +181,23 @@ multipart_form_t* parse_multipart(const char *content_type, const char *body, si
         multipart_field_t *field = &form->fields[form->field_count];
         memset(field, 0, sizeof(multipart_field_t));
 
-        // Parse field headers
+        // 필드 헤더 파싱
         if (parse_multipart_headers(headers, field) != 0) {
             pos = headers_end + 4;
             continue;
         }
 
-        // Extract field data
+        // 필드 데이터 추출
         const char *data_start = headers_end + 4;
         const char *next_boundary = strstr(data_start, delimiter);
 
         if (!next_boundary) {
-            // Check for end boundary
+            // 종료 boundary 확인
             next_boundary = strstr(data_start, end_delimiter);
         }
 
         if (next_boundary) {
-            // Remove trailing \r\n before boundary
+            // boundary 앞의 \r\n 제거
             size_t data_len = next_boundary - data_start;
             if (data_len >= 2 && data_start[data_len - 2] == '\r' && data_start[data_len - 1] == '\n') {
                 data_len -= 2;
@@ -215,7 +218,7 @@ multipart_form_t* parse_multipart(const char *content_type, const char *body, si
 }
 
 /*
- * Get field by name
+ * 이름으로 필드 가져오기
  */
 multipart_field_t* get_multipart_field(multipart_form_t *form, const char *name) {
     if (!form || !name) return NULL;
@@ -230,29 +233,29 @@ multipart_field_t* get_multipart_field(multipart_form_t *form, const char *name)
 }
 
 /*
- * Save uploaded file
+ * 업로드된 파일 저장
  */
 int save_uploaded_file(multipart_field_t *field, const char *upload_dir, char *saved_path, size_t path_size) {
     if (!field || !field->data || !field->filename) {
         return -1;
     }
 
-    // Generate unique filename
+    // 고유한 파일명 생성
     char filename[256];
     time_t now = time(NULL);
     snprintf(filename, sizeof(filename), "%ld_%s", now, field->filename);
 
-    // Build full path
+    // 전체 경로 생성 (플랫폼 독립적 경로 구분자 사용)
     char full_path[512];
-    snprintf(full_path, sizeof(full_path), "%s\\%s", upload_dir, filename);
+    snprintf(full_path, sizeof(full_path), "%s%s%s", upload_dir, PATH_SEPARATOR_STR, filename);
 
-    // Validate path
+    // 경로 검증
     char safe_path[512];
     if (validate_path(full_path, safe_path, sizeof(safe_path)) != 0) {
         return -1;
     }
 
-    // Save file
+    // 파일 저장
     FILE *file = fopen(safe_path, "wb");
     if (!file) {
         return -1;
@@ -262,12 +265,12 @@ int save_uploaded_file(multipart_field_t *field, const char *upload_dir, char *s
     fclose(file);
 
     if (written != field->data_len) {
-        // Delete partial file
-        DeleteFileA(safe_path);
+        // 부분 파일 삭제
+        remove(safe_path);
         return -1;
     }
 
-    // Return saved path
+    // 저장된 경로 반환
     if (saved_path) {
         strncpy(saved_path, filename, path_size - 1);
         saved_path[path_size - 1] = '\0';
@@ -277,7 +280,7 @@ int save_uploaded_file(multipart_field_t *field, const char *upload_dir, char *s
 }
 
 /*
- * Free multipart form
+ * 멀티파트 폼 메모리 해제
  */
 void free_multipart_form(multipart_form_t *form) {
     if (!form) return;
@@ -295,71 +298,71 @@ void free_multipart_form(multipart_form_t *form) {
 }
 
 /*
- * Handle multipart upload with authentication
+ * 인증과 함께 멀티파트 업로드 처리
  */
-int handle_upload_multipart(SOCKET client_socket, const char *content_type, const char *body,
+int handle_upload_multipart(socket_t client_socket, const char *content_type, const char *body,
                            size_t body_len, const char *full_request) {
     session_t session;
     char response[1024];
 
-    // Authenticate request
+    // 요청 인증
     extern int authenticate_request(const char*, session_t*);
     if (authenticate_request(full_request, &session) != 0) {
-        const char *error = "{\"success\":false,\"message\":\"Unauthorized\"}";
-        extern int send_json_response(SOCKET, int, const char*, size_t);
+        const char *error = "{\"success\":false,\"message\":\"인증 필요\"}";
+        extern int send_json_response(socket_t, int, const char*, size_t);
         send_json_response(client_socket, 401, error, strlen(error));
         return -1;
     }
 
-    // Parse multipart data
+    // 멀티파트 데이터 파싱
     multipart_form_t *form = parse_multipart(content_type, body, body_len);
     if (!form) {
-        const char *error = "{\"success\":false,\"message\":\"Invalid multipart data\"}";
+        const char *error = "{\"success\":false,\"message\":\"잘못된 멀티파트 데이터\"}";
         send_json_response(client_socket, 400, error, strlen(error));
         return -1;
     }
 
-    // Get video file field
+    // 비디오 파일 필드 가져오기
     multipart_field_t *video_field = get_multipart_field(form, "video");
     if (!video_field || !video_field->filename) {
-        const char *error = "{\"success\":false,\"message\":\"No video file provided\"}";
+        const char *error = "{\"success\":false,\"message\":\"비디오 파일이 제공되지 않음\"}";
         send_json_response(client_socket, 400, error, strlen(error));
         free_multipart_form(form);
         return -1;
     }
 
-    // Get title field (optional, use filename if not provided)
+    // 제목 필드 가져오기 (선택 사항, 제공되지 않으면 파일명 사용)
     multipart_field_t *title_field = get_multipart_field(form, "title");
     char title[256];
     if (title_field && title_field->data) {
         strncpy(title, (char*)title_field->data, sizeof(title) - 1);
         title[sizeof(title) - 1] = '\0';
     } else {
-        // Use filename without extension as title
+        // 확장자를 제외한 파일명을 제목으로 사용
         strncpy(title, video_field->filename, sizeof(title) - 1);
         title[sizeof(title) - 1] = '\0';
         char *ext = strrchr(title, '.');
         if (ext) *ext = '\0';
     }
 
-    // Save video file
+    // 비디오 파일 저장
     char saved_filename[256];
     extern server_config_t g_config;
     if (save_uploaded_file(video_field, g_config.upload_dir, saved_filename, sizeof(saved_filename)) != 0) {
-        const char *error = "{\"success\":false,\"message\":\"Failed to save video\"}";
+        const char *error = "{\"success\":false,\"message\":\"비디오 저장 실패\"}";
         send_json_response(client_socket, 500, error, strlen(error));
         free_multipart_form(form);
         return -1;
     }
 
-    // Generate thumbnail
+    // 썸네일 생성
     char video_path[512];
     snprintf(video_path, sizeof(video_path), "%s\\%s", g_config.upload_dir, saved_filename);
 
     extern int generate_thumbnail_auto(const char*, const char*);
     char thumbnail_path[256] = "";
     if (generate_thumbnail_auto(video_path, g_config.thumbnail_dir) == 0) {
-        // Extract thumbnail filename
+        // 썸네일 파일명 추출
         char *base = strrchr(saved_filename, '.');
         if (base) {
             strncpy(thumbnail_path, saved_filename, base - saved_filename);
@@ -368,18 +371,18 @@ int handle_upload_multipart(SOCKET client_socket, const char *content_type, cons
         }
     }
 
-    // Get video duration
+    // 비디오 길이 가져오기
     extern int get_video_duration_safe(const char*);
     int duration = get_video_duration_safe(video_path);
 
-    // Save to database
+    // 데이터베이스에 저장
     char file_path[256];
     snprintf(file_path, sizeof(file_path), "public/videos/%s", saved_filename);
 
-    // Add video to database (would need to add function to database.c)
-    // For now, return success
+    // 데이터베이스에 비디오 추가 (database.c에 함수 추가 필요)
+    // 현재는 성공 응답 반환
     snprintf(response, sizeof(response),
-        "{\"success\":true,\"message\":\"Video uploaded successfully\","
+        "{\"success\":true,\"message\":\"비디오가 성공적으로 업로드되었습니다\","
         "\"filename\":\"%s\",\"title\":\"%s\",\"thumbnail\":\"%s\",\"duration\":%d}",
         saved_filename, title, thumbnail_path, duration);
 

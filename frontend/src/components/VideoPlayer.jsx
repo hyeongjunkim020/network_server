@@ -1,7 +1,7 @@
 // 비디오 플레이어 컴포넌트
 import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { videoAPI, watchHistoryAPI, recommendationAPI } from '../services/api';
+import { videoAPI, watchHistoryAPI } from '../services/api';
 import { logout, getCurrentUser } from '../services/auth';
 
 const VideoPlayer = () => {
@@ -12,7 +12,6 @@ const VideoPlayer = () => {
 
   const [video, setVideo] = useState(null);
   const [allVideos, setAllVideos] = useState([]);
-  const [recommendations, setRecommendations] = useState([]);
   const [savedPosition, setSavedPosition] = useState(0);
   const [showResumeDialog, setShowResumeDialog] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -56,7 +55,7 @@ const VideoPlayer = () => {
 
       setLoading(false);
     } catch (err) {
-      console.error('Error loading video:', err);
+      console.error('영상 로딩 오류:', err);
       setLoading(false);
     }
   };
@@ -69,21 +68,10 @@ const VideoPlayer = () => {
         setAllVideos(response.data.videos);
       }
     } catch (err) {
-      console.error('Error loading episodes:', err);
+      console.error('에피소드 로딩 오류:', err);
     }
   };
 
-  // 추천 영상 로드
-  const loadRecommendations = async () => {
-    try {
-      const response = await recommendationAPI.getRecommendations(currentUser.userId);
-      if (response.data.success && response.data.recommendations.length > 0) {
-        setRecommendations(response.data.recommendations);
-      }
-    } catch (err) {
-      console.error('Error loading recommendations:', err);
-    }
-  };
 
   // 이어보기
   const resumeVideo = () => {
@@ -114,11 +102,10 @@ const VideoPlayer = () => {
       }
     }, 10000);
 
-    // 비디오 종료 시 추천 영상 로드
+    // 비디오 종료 시 처리
     if (videoRef.current) {
       videoRef.current.addEventListener('ended', () => {
         saveWatchPosition(Math.floor(videoRef.current.currentTime));
-        loadRecommendations();
       });
     }
   };
@@ -128,7 +115,7 @@ const VideoPlayer = () => {
     try {
       await watchHistoryAPI.savePosition(currentUser.userId, id, position);
     } catch (err) {
-      console.error('Error saving watch position:', err);
+      console.error('시청 위치 저장 오류:', err);
     }
   };
 
@@ -258,7 +245,7 @@ const VideoPlayer = () => {
   };
 
   if (loading) {
-    return <div className="loading">Loading video...</div>;
+    return <div className="loading">영상 불러오는 중...</div>;
   }
 
   if (!video) {
@@ -280,13 +267,13 @@ const VideoPlayer = () => {
 
       <nav className="navbar">
         <div className="nav-container">
-          <h1>OTT Streaming</h1>
+          <h1>OTT 스트리밍</h1>
           <div className="nav-user">
             <button onClick={() => navigate('/videos')} className="btn-secondary">
               ← 목록으로
             </button>
             <button onClick={logout} className="btn-secondary">
-              Logout
+              로그아웃
             </button>
           </div>
         </div>
@@ -352,7 +339,7 @@ const VideoPlayer = () => {
             }}
           >
             <source src={`http://localhost:8080/${videoPath}`} type="video/mp4" />
-            Your browser does not support the video tag.
+            브라우저가 비디오 재생을 지원하지 않습니다.
           </video>
 
           {/* Video Controls */}
@@ -410,35 +397,6 @@ const VideoPlayer = () => {
             </div>
           )}
 
-          {/* 추천 영상 Section */}
-          {recommendations.length > 0 && (
-            <div className="recommendations">
-              <h2 className="section-title">추천 영상</h2>
-              <div className="recommendation-list">
-                {recommendations.map((rec) => (
-                  <div key={rec.id} className="recommendation-card">
-                    <img
-                      src={`http://localhost:8080/${rec.thumbnail_path}`}
-                      alt={rec.title}
-                      onError={(e) => {
-                        e.target.src = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='150'><rect width='200' height='150' fill='%23333'/><text x='50%' y='50%' fill='white' text-anchor='middle'>No Image</text></svg>";
-                      }}
-                    />
-                    <div className="recommendation-info">
-                      <h4>{rec.title}</h4>
-                      <p>{rec.description || ''}</p>
-                      <button
-                        onClick={() => navigate(`/player/${rec.id}`)}
-                        className="btn-primary"
-                      >
-                        시청하기
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
       </div>
     </>

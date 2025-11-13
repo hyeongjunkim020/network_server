@@ -11,7 +11,6 @@ const Upload = () => {
   const [files, setFiles] = useState([]);
   const [uploadProgress, setUploadProgress] = useState({});
   const [isDragging, setIsDragging] = useState(false);
-  const [youtubeUrl, setYoutubeUrl] = useState('');
   const [isUploading, setIsUploading] = useState(false);
 
   // 드래그 앤 드롭 핸들러
@@ -110,7 +109,7 @@ const Upload = () => {
           )
         );
       } catch (error) {
-        console.error('Upload error:', error);
+        console.error('업로드 오류:', error);
         setFiles((prev) =>
           prev.map((f) =>
             f.id === fileObj.id ? { ...f, status: 'failed' } : f
@@ -123,34 +122,6 @@ const Upload = () => {
     alert('업로드가 완료되었습니다.');
   };
 
-  // YouTube 다운로드 및 업로드
-  const downloadYouTube = async () => {
-    if (!youtubeUrl.trim()) {
-      alert('YouTube 링크를 입력해주세요.');
-      return;
-    }
-
-    if (!youtubeUrl.includes('youtube.com') && !youtubeUrl.includes('youtu.be')) {
-      alert('올바른 YouTube 링크를 입력해주세요.');
-      return;
-    }
-
-    setIsUploading(true);
-
-    try {
-      await uploadAPI.uploadYouTube(youtubeUrl, (progress) => {
-        console.log('YouTube download progress:', progress);
-      });
-
-      alert('YouTube 영상이 성공적으로 업로드되었습니다.');
-      setYoutubeUrl('');
-    } catch (error) {
-      console.error('YouTube upload error:', error);
-      alert('YouTube 업로드에 실패했습니다: ' + (error.response?.data?.message || error.message));
-    }
-
-    setIsUploading(false);
-  };
 
   // 파일 크기 포맷
   const formatFileSize = (bytes) => {
@@ -181,13 +152,13 @@ const Upload = () => {
     <>
       <nav className="navbar">
         <div className="nav-container">
-          <h1>OTT Streaming - Upload</h1>
+          <h1>OTT 스트리밍 - 업로드</h1>
           <div className="nav-user">
             <button onClick={() => navigate('/videos')} className="btn-secondary">
-              Back to Videos
+              영상 목록으로
             </button>
             <button onClick={logout} className="btn-secondary">
-              Logout
+              로그아웃
             </button>
           </div>
         </div>
@@ -201,49 +172,11 @@ const Upload = () => {
           <div className="info-section">
             <h3>📋 업로드 안내</h3>
             <ul>
-              <li>지원 형식: MP4, AVI, MKV, MOV</li>
+              <li>지원 형식: MP4, AVI, MKV, MOV, WEBM</li>
               <li>최대 파일 크기: 2GB</li>
               <li>여러 파일을 한번에 선택하거나 드래그 앤 드롭할 수 있습니다</li>
-              <li>YouTube 링크를 입력하면 자동으로 다운로드하여 업로드합니다</li>
+              <li>관리자 권한이 필요합니다</li>
             </ul>
-          </div>
-
-          {/* YouTube 링크 업로드 */}
-          <div className="info-section" style={{ marginBottom: '20px' }}>
-            <h3>🎥 YouTube 링크로 업로드</h3>
-            <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-              <input
-                type="text"
-                value={youtubeUrl}
-                onChange={(e) => setYoutubeUrl(e.target.value)}
-                placeholder="YouTube 링크를 입력하세요 (예: https://www.youtube.com/watch?v=...)"
-                style={{
-                  flex: 1,
-                  padding: '12px',
-                  borderRadius: '5px',
-                  border: '1px solid #444',
-                  background: 'rgba(30,30,30,0.8)',
-                  color: 'white',
-                  fontSize: '1rem',
-                }}
-                disabled={isUploading}
-              />
-              <button
-                onClick={downloadYouTube}
-                className="btn-primary"
-                style={{ padding: '12px 24px', whiteSpace: 'nowrap' }}
-                disabled={isUploading}
-              >
-                다운로드 & 업로드
-              </button>
-            </div>
-            <p style={{ color: '#999', fontSize: '0.9rem', marginTop: '10px' }}>
-              ⚠ YouTube 다운로드는 서버에서 처리됩니다. 영상 길이에 따라 시간이 걸릴 수 있습니다.
-            </p>
-          </div>
-
-          <div style={{ textAlign: 'center', margin: '20px 0', color: '#666', fontSize: '1.2rem' }}>
-            또는
           </div>
 
           {/* 드롭 존 */}

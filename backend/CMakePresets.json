@@ -1,0 +1,120 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 20,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "installDir": "${sourceDir}/install/${presetName}"
+    },
+    {
+      "name": "dev",
+      "inherits": "base",
+      "displayName": "Development Build",
+      "description": "Development build with debug information",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "release",
+      "inherits": "base",
+      "displayName": "Release Build",
+      "description": "Optimized release build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "dev-unix",
+      "inherits": "dev",
+      "displayName": "Development (Unix)",
+      "description": "Development build for Unix-like systems",
+      "condition": {
+        "type": "notEquals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      }
+    },
+    {
+      "name": "release-unix",
+      "inherits": "release",
+      "displayName": "Release (Unix)",
+      "description": "Release build for Unix-like systems",
+      "condition": {
+        "type": "notEquals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      }
+    },
+    {
+      "name": "dev-windows",
+      "inherits": "dev",
+      "displayName": "Development (Windows)",
+      "description": "Development build for Windows",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      }
+    },
+    {
+      "name": "release-windows",
+      "inherits": "release",
+      "displayName": "Release (Windows)",
+      "description": "Release build for Windows",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "dev",
+      "configurePreset": "dev",
+      "displayName": "Build Development",
+      "description": "Build the development configuration"
+    },
+    {
+      "name": "release",
+      "configurePreset": "release",
+      "displayName": "Build Release",
+      "description": "Build the release configuration"
+    },
+    {
+      "name": "dev-unix",
+      "configurePreset": "dev-unix",
+      "displayName": "Build Development (Unix)",
+      "jobs": 4
+    },
+    {
+      "name": "release-unix",
+      "configurePreset": "release-unix",
+      "displayName": "Build Release (Unix)",
+      "jobs": 4
+    },
+    {
+      "name": "dev-windows",
+      "configurePreset": "dev-windows",
+      "displayName": "Build Development (Windows)",
+      "configuration": "Debug"
+    },
+    {
+      "name": "release-windows",
+      "configurePreset": "release-windows",
+      "displayName": "Build Release (Windows)",
+      "configuration": "Release"
+    }
+  ]
+}

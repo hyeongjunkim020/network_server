@@ -30,7 +30,7 @@ const FileManager = () => {
 
       setLoading(false);
     } catch (err) {
-      console.error('Error loading files:', err);
+      console.error('파일 로딩 오류:', err);
       setError('파일 목록을 불러오는 중 오류가 발생했습니다.');
       setLoading(false);
     }
@@ -45,7 +45,7 @@ const FileManager = () => {
         setStats(response.data.stats);
       }
     } catch (err) {
-      console.error('Error loading stats:', err);
+      console.error('통계 로딩 오류:', err);
     }
   };
 
@@ -84,13 +84,13 @@ const FileManager = () => {
     <>
       <nav className="navbar">
         <div className="nav-container">
-          <h1>OTT Streaming - File Browser</h1>
+          <h1>OTT 스트리밍 - 파일 탐색기</h1>
           <div className="nav-user">
             <button onClick={() => navigate('/videos')} className="btn-secondary">
-              Back to Videos
+              영상 목록으로
             </button>
             <button onClick={logout} className="btn-secondary">
-              Logout
+              로그아웃
             </button>
           </div>
         </div>
@@ -102,15 +102,15 @@ const FileManager = () => {
           <div className="stats">
             <div className="stat-card">
               <div className="stat-value">{stats.totalVideos || 0}</div>
-              <div className="stat-label">Total Videos</div>
+              <div className="stat-label">전체 영상</div>
             </div>
             <div className="stat-card">
               <div className="stat-value">{formatFileSize(stats.totalSize || 0)}</div>
-              <div className="stat-label">Total Size</div>
+              <div className="stat-label">전체 크기</div>
             </div>
             <div className="stat-card">
               <div className="stat-value">{stats.totalFiles || 0}</div>
-              <div className="stat-label">Total Files</div>
+              <div className="stat-label">전체 파일</div>
             </div>
           </div>
         )}
@@ -140,7 +140,7 @@ const FileManager = () => {
                   <div className="file-info">
                     <div className="file-name">{file.name}</div>
                     <div className="file-meta">
-                      {file.isDirectory ? 'Directory' : 'File'}
+                      {file.isDirectory ? '폴더' : '파일'}
                       {file.modified && ` • ${new Date(file.modified).toLocaleDateString('ko-KR')}`}
                     </div>
                   </div>
