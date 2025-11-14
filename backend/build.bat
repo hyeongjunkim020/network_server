@@ -1,56 +1,64 @@
 @echo off
-REM Simple build script for Windows
+REM ============================================
+REM Simple backend build script
 REM Usage: build.bat [dev|release] [clean]
+REM ============================================
 
-set BUILD_TYPE=%1
-if "%BUILD_TYPE%"=="" set BUILD_TYPE=dev
+setlocal
 
-set CLEAN=%2
+REM 1) Parse arguments
+set "BUILD_TYPE=%~1"
+if "%BUILD_TYPE%"=="" set "BUILD_TYPE=dev"
 
-REM Check if CMake is installed
+set "CLEAN=%~2"
+
+echo [Info] BUILD_TYPE = %BUILD_TYPE%
+echo [Info] CLEAN      = %CLEAN%
+
+REM 2) Check CMake
 where cmake >nul 2>nul
-if %errorlevel% neq 0 (
-    echo [Error] CMake is not installed or not in PATH
-    echo Please install CMake from https://cmake.org/download/
+if errorlevel 1 (
+    echo [Error] CMake is not installed or not in PATH.
+    echo         Install from https://cmake.org/download/ and try again.
     exit /b 1
 )
 
-REM Set the preset based on build type
-if "%BUILD_TYPE%"=="dev" (
-    set PRESET=dev-windows
-    set BUILD_DIR=build\dev-windows
-    set CONFIG=Debug
-) else if "%BUILD_TYPE%"=="release" (
-    set PRESET=release-windows
-    set BUILD_DIR=build\release-windows
-    set CONFIG=Release
+REM 3) Decide build dir / config
+if /I "%BUILD_TYPE%"=="dev" (
+    set "BUILD_DIR=build\dev-windows"
+    set "CONFIG=Debug"
+) else if /I "%BUILD_TYPE%"=="release" (
+    set "BUILD_DIR=build\release-windows"
+    set "CONFIG=Release"
 ) else (
     echo [Error] Unknown build type: %BUILD_TYPE%
     echo Usage: build.bat [dev^|release] [clean]
     exit /b 1
 )
 
-REM Clean if requested
-if "%CLEAN%"=="clean" (
-    echo [Cleaning] Removing %BUILD_DIR%...
-    if exist %BUILD_DIR% rd /s /q %BUILD_DIR%
+REM 4) Clean if requested
+if /I "%CLEAN%"=="clean" (
+    echo [Cleaning] Removing "%BUILD_DIR%" ...
+    if exist "%BUILD_DIR%" rd /s /q "%BUILD_DIR%"
 )
 
-REM Configure with CMake
-echo [Configure] Using preset: %PRESET%
-cmake --preset %PRESET% >nul 2>&1
-if %errorlevel% neq 0 (
-    echo [Configure] Preset failed, using fallback...
-    if not exist %BUILD_DIR% mkdir %BUILD_DIR%
-    cd %BUILD_DIR%
-    cmake -DCMAKE_BUILD_TYPE=%CONFIG% ..\.. >nul 2>&1
-    cd ..\..
+REM 5) Configure CMake (no presets)
+if not exist "%BUILD_DIR%" mkdir "%BUILD_DIR%"
+
+echo [Configure] Source = .
+echo [Configure] Build  = %BUILD_DIR%
+echo [Configure] Config = %CONFIG%
+
+cmake -S . -B "%BUILD_DIR%" -DCMAKE_BUILD_TYPE=%CONFIG%
+if errorlevel 1 (
+    echo [Error] CMake configure failed.
+    exit /b 1
 )
 
-REM Build
+REM 6) Build
 echo [Build] Building %BUILD_TYPE% configuration...
-cmake --build %BUILD_DIR% --config %CONFIG%
-if %errorlevel% neq 0 (
+cmake --build "%BUILD_DIR%" --config %CONFIG%
+if errorlevel 1 (
     echo [Error] Build failed!
     exit /b 1
 )
@@ -60,3 +68,6 @@ echo ============================================
 echo Build completed successfully!
 echo Executable: %BUILD_DIR%\%CONFIG%\ott_server.exe
 echo ============================================
+
+endlocal
+exit /b 0

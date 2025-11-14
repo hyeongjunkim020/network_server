@@ -1,10 +1,8 @@
 #include "thread_pool.h"
+#include "server.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-// 클라이언트 요청 처리를 위한 외부 함수
-extern void handle_client_secure(void *arg);
 
 // 워커 스레드 함수
 static void* thread_pool_worker(void *arg) {

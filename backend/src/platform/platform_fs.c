@@ -2,8 +2,11 @@
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
-#include <unistd.h>
 #include <stdlib.h>
+
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 int platform_get_absolute_path(const char *path, char *resolved, size_t size) {
     if (!path || !resolved || size == 0) return -1;

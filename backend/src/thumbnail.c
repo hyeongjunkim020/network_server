@@ -7,7 +7,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
 #include <strings.h> // strcasecmp용
+#endif
 #include "platform/platform_process.h"
 #include "platform/platform_fs.h"
 #include "thumbnail.h"

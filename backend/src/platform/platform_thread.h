@@ -69,11 +69,13 @@ typedef struct platform_thread_s {
  */
 #ifdef _WIN32
     typedef DWORD (WINAPI *platform_thread_func_t)(void *);
-    #define PLATFORM_THREAD_RETURN DWORD WINAPI
+    #define PLATFORM_THREAD_RETURN DWORD
+    #define PLATFORM_THREAD_CALL WINAPI
     #define PLATFORM_THREAD_RETURN_VALUE 0
 #else
     typedef void* (*platform_thread_func_t)(void *);
     #define PLATFORM_THREAD_RETURN void*
+    #define PLATFORM_THREAD_CALL
     #define PLATFORM_THREAD_RETURN_VALUE NULL
 #endif
 

@@ -25,6 +25,14 @@ static thread_pool_t *server_thread_pool = NULL;
 #define THREAD_POOL_SIZE 10      // 워커 스레드 개수
 #define TASK_QUEUE_SIZE 100      // 대기 큐 크기
 
+static const char* get_effective_upload_dir(void) {
+    return (g_config.upload_dir[0] != '\0') ? g_config.upload_dir : DEFAULT_UPLOAD_DIR;
+}
+
+static const char* get_effective_thumbnail_dir(void) {
+    return (g_config.thumbnail_dir[0] != '\0') ? g_config.thumbnail_dir : DEFAULT_THUMBNAIL_DIR;
+}
+
 /*
  * 서버 스레드 풀 초기화
  */
@@ -199,34 +207,46 @@ int parse_http_request_safe(const char *request, char *method, size_t method_siz
  * 경로 탐색 공격 방지를 위한 파일 경로 검증 및 정규화
  */
 int validate_file_path(const char *base_dir, const char *requested_path, char *safe_path, size_t safe_path_size) {
-    char full_path[512];
-    char resolved_path[512];
-
-    // 전체 경로 생성
-    snprintf(full_path, sizeof(full_path), "%s/%s", base_dir, requested_path);
-
-    // 경로 정규화 (.., . 등 제거)
-    if (platform_get_absolute_path(full_path, resolved_path, sizeof(resolved_path)) != 0) {
+    if (!base_dir || !requested_path || !safe_path || safe_path_size == 0) {
         return -1;
     }
 
-    // 표준 베이스 디렉토리 가져오기
+    const char *relative = requested_path;
+    while (*relative == '/' || *relative == '\\') {
+        relative++;
+    }
+    if (!*relative) {
+        return -1;
+    }
+
+    char combined[512];
+    if (platform_path_join(base_dir, relative, combined, sizeof(combined)) != 0) {
+        return -1;
+    }
+
+    char resolved_path[512];
+    if (platform_get_absolute_path(combined, resolved_path, sizeof(resolved_path)) != 0) {
+        return -1;
+    }
+
     char base_resolved[512];
     if (platform_get_absolute_path(base_dir, base_resolved, sizeof(base_resolved)) != 0) {
         return -1;
     }
 
-    // 정규화된 경로가 베이스 디렉토리 내에 있는지 확인
-    if (strncmp(resolved_path, base_resolved, strlen(base_resolved)) != 0) {
-        // 경로 탐색 공격 시도 감지됨
+    size_t base_len = strlen(base_resolved);
+#ifdef _WIN32
+    int cmp = _strnicmp(resolved_path, base_resolved, base_len);
+#else
+    int cmp = strncmp(resolved_path, base_resolved, base_len);
+#endif
+    if (cmp != 0 || (resolved_path[base_len] != '\0' && resolved_path[base_len] != '/' && resolved_path[base_len] != '\\')) {
         fprintf(stderr, "[Warning] 경로 탐색 공격 시도 차단됨: %s\n", requested_path);
         return -1;
     }
 
-    // 안전한 경로 복사
     strncpy(safe_path, resolved_path, safe_path_size - 1);
     safe_path[safe_path_size - 1] = '\0';
-
     return 0;
 }
 
@@ -453,7 +473,7 @@ int send_file_response_secure(socket_t client_socket, const char *base_dir, cons
 /*
  * 스레드 안전한 클라이언트 처리 핸들러
  */
-PLATFORM_THREAD_RETURN handle_client_secure(void *param) {
+PLATFORM_THREAD_RETURN PLATFORM_THREAD_CALL handle_client_secure(void *param) {
     socket_t client_socket = (socket_t)(intptr_t)param;
     unsigned long thread_id = platform_thread_get_current_id();
     char *buffer = (char*)malloc(BUFFER_SIZE);
@@ -488,6 +508,9 @@ PLATFORM_THREAD_RETURN handle_client_secure(void *param) {
             // Range 헤더 가져오기 (스레드 안전)
             char *range_header = get_range_header_safe(buffer, range_value, sizeof(range_value));
 
+            const char *upload_base = get_effective_upload_dir();
+            const char *thumbnail_base = get_effective_thumbnail_dir();
+
             // 요청 라우팅
             if (strcmp(decoded_path, "/") == 0 || strcmp(decoded_path, "/index.html") == 0) {
                 send_file_response_secure_with_range(client_socket, "../frontend", "index.html", range_header);
@@ -501,8 +524,16 @@ PLATFORM_THREAD_RETURN handle_client_secure(void *param) {
                 extern int handle_api_request_secure(socket_t, const char*, const char*, const char*, const char*);
                 handle_api_request_secure(client_socket, decoded_path, method, body, buffer);
             }
+            else if (strncmp(decoded_path, "/public/videos/", 15) == 0) {
+                const char *file = decoded_path + 15;
+                send_file_response_secure_with_range(client_socket, upload_base, file, range_header);
+            }
+            else if (strncmp(decoded_path, "/public/thumbnails/", 19) == 0) {
+                const char *file = decoded_path + 19;
+                send_file_response_secure_with_range(client_socket, thumbnail_base, file, range_header);
+            }
             else if (strncmp(decoded_path, "/public/", 8) == 0) {
-                // 공개 파일 - 경로 검증 포함 (비디오 파일 Range 지원)
+                // 기타 공개 파일 - 기존 정적 디렉터리에서 처리
                 const char *file = decoded_path + 8;
                 send_file_response_secure_with_range(client_socket, "../public", file, range_header);
             }

@@ -19,7 +19,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     set(CMAKE_C_FLAGS_DEBUG "-g -O0 -DDEBUG")
     set(CMAKE_C_FLAGS_RELEASE "-O2 -DNDEBUG")
 elseif(MSVC)
-    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} /W4")
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} /W4 /utf-8")
     set(CMAKE_C_FLAGS_DEBUG "/Zi /Od /DDEBUG")
     set(CMAKE_C_FLAGS_RELEASE "/O2 /DNDEBUG")
 endif()
@@ -115,9 +115,20 @@ endif()
 
 # Installation rules
 install(TARGETS ott_server DESTINATION bin)
-install(DIRECTORY ../public DESTINATION share/ott_server)
-install(DIRECTORY ../data DESTINATION share/ott_server)
-install(FILES ../.env.example DESTINATION etc/ott_server)
+
+# Optional data / public assets
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../public")
+    install(DIRECTORY ../public DESTINATION share/ott_server)
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../data")
+    install(DIRECTORY ../data DESTINATION share/ott_server)
+endif()
+
+# Optional example env file
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../.env.example")
+    install(FILES ../.env.example DESTINATION etc/ott_server)
+endif()
 
 # Create required directories
 file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/public/videos)

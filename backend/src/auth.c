@@ -14,9 +14,61 @@
 #include <cjson/cJSON.h>
 #include "auth.h"
 #include "database.h"
+#include "config.h"
+#include "platform/platform_fs.h"
 
 // 전역 설정
 server_config_t g_config = {0};
+
+static int is_absolute_path(const char *path) {
+    if (!path || !*path) return 0;
+#ifdef _WIN32
+    if ((strlen(path) > 2) && path[1] == ':' && (path[2] == '\\' || path[2] == '/')) {
+        return 1;
+    }
+    return path[0] == '\\' || path[0] == '/';
+#else
+    return path[0] == '/';
+#endif
+}
+
+static void normalize_directory_path(char *path,
+                                     size_t size,
+                                     const char *env_dir,
+                                     const char *fallback_relative) {
+    char buffer[512];
+
+    if ((!path || !*path) && fallback_relative && *fallback_relative) {
+        strncpy(path, fallback_relative, size - 1);
+        path[size - 1] = '\0';
+    }
+
+    if (!path || !*path) return;
+
+    if (is_absolute_path(path)) {
+        if (platform_get_absolute_path(path, buffer, sizeof(buffer)) == 0) {
+            strncpy(path, buffer, size - 1);
+            path[size - 1] = '\0';
+        }
+        return;
+    }
+
+    if (env_dir && *env_dir) {
+        if (platform_path_join(env_dir, path, buffer, sizeof(buffer)) == 0) {
+            char normalized[512];
+            if (platform_get_absolute_path(buffer, normalized, sizeof(normalized)) == 0) {
+                strncpy(path, normalized, size - 1);
+                path[size - 1] = '\0';
+                return;
+            }
+        }
+    }
+
+    if (platform_get_absolute_path(path, buffer, sizeof(buffer)) == 0) {
+        strncpy(path, buffer, size - 1);
+        path[size - 1] = '\0';
+    }
+}
 
 // JWT를 위한 간단한 base64 인코딩
 static const char base64_chars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -501,6 +553,22 @@ int load_env_config(void) {
         return -1;
     }
 
+    char env_dir[512] = {0};
+    char env_path[512];
+    if (platform_get_absolute_path(".env", env_path, sizeof(env_path)) == 0) {
+        strncpy(env_dir, env_path, sizeof(env_dir) - 1);
+        env_dir[sizeof(env_dir) - 1] = '\0';
+        char *forward = strrchr(env_dir, '/');
+        char *back = strrchr(env_dir, '\\');
+        char *sep = forward;
+        if (!sep || (back && back > sep)) {
+            sep = back;
+        }
+        if (sep) {
+            *sep = '\0';
+        }
+    }
+
     char line[512];
     while (fgets(line, sizeof(line), env_file)) {
         // 주석과 빈 줄 건너뛰기
@@ -552,6 +620,10 @@ int load_env_config(void) {
         }
     }
     fclose(env_file);
+
+    normalize_directory_path(g_config.db_path, sizeof(g_config.db_path), env_dir, DEFAULT_DB_PATH);
+    normalize_directory_path(g_config.upload_dir, sizeof(g_config.upload_dir), env_dir, DEFAULT_UPLOAD_DIR);
+    normalize_directory_path(g_config.thumbnail_dir, sizeof(g_config.thumbnail_dir), env_dir, DEFAULT_THUMBNAIL_DIR);
 
     // 필수 설정 검증
     if (strlen(g_config.jwt_secret) == 0) {

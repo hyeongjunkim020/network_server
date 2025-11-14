@@ -1524,7 +1524,9 @@ int db_get_system_stats(char *result, size_t max_size) {
  * ============================================
  */
 
+#ifndef _WIN32
 #include <dirent.h>
+#endif
 #include <sys/stat.h>
 #include "thumbnail.h"
 
@@ -1532,11 +1534,21 @@ int db_get_system_stats(char *result, size_t max_size) {
  * 비디오 폴더 스캔 및 DB 동기화
  */
 int scan_and_register_videos(const char *video_dir, const char *thumbnail_dir) {
+#ifndef _WIN32
     DIR *dir;
     struct dirent *entry;
+#endif
     int count = 0;
 
     if (!video_dir || !thumbnail_dir || !g_db_pool) return -1;
+
+#ifdef _WIN32
+    // Windows에서는 현재 비활성화 (platform_fs 확장 필요)
+    (void)video_dir;
+    (void)thumbnail_dir;
+    fprintf(stderr, "[경고] Windows에서는 자동 비디오 스캔이 지원되지 않습니다\n");
+    return 0;
+#else
 
     dir = opendir(video_dir);
     if (!dir) {
@@ -1660,4 +1672,5 @@ int scan_and_register_videos(const char *video_dir, const char *thumbnail_dir) {
     printf("[스캔] 완료: %d개 새 비디오 등록됨\n", count);
 
     return count;
+#endif
 }

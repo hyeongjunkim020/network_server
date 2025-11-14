@@ -8,6 +8,7 @@
 #define SERVER_H
 
 #include "platform/platform_network.h"
+#include "platform/platform_thread.h"
 #include <stddef.h>
 
 /**
@@ -29,7 +30,7 @@ void stop_server_secure(void);
  * @param param 클라이언트 소켓 (socket_t로 캐스팅)
  * @return 스레드 반환값
  */
-void* handle_client_secure(void *param);
+PLATFORM_THREAD_RETURN PLATFORM_THREAD_CALL handle_client_secure(void *param);
 
 /**
  * 상태 코드와 컨텐츠가 포함된 HTTP 응답 전송
