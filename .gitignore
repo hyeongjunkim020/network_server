@@ -27,6 +27,11 @@ CMakeCache.txt
 mysql_data/
 *.sql.backup
 
+# SQLite database files (local data)
+data/*.db
+data/*.db-shm
+data/*.db-wal
+
 # Temporary files
 temp/
 *.tmp
