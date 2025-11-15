@@ -123,7 +123,15 @@ int main(int argc, char *argv[]) {
 
     // 기존 영상 파일 스캔 및 DB 등록
     printf("[초기화] 기존 영상 파일 스캔 중...\n");
-    int videos_found = scan_and_register_videos(g_config.upload_dir, g_config.thumbnail_dir);
+    #ifdef _WIN32
+    extern int scan_and_register_videos_win(const char *video_dir, const char *thumbnail_dir);
+    #endif
+    int videos_found;
+#ifdef _WIN32
+    videos_found = scan_and_register_videos_win(g_config.upload_dir, g_config.thumbnail_dir);
+#else
+    videos_found = scan_and_register_videos(g_config.upload_dir, g_config.thumbnail_dir);
+#endif
     if (videos_found > 0) {
         printf("[초기화] %d개의 새 영상이 데이터베이스에 등록되었습니다.\n", videos_found);
     } else if (videos_found == 0) {

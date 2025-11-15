@@ -72,6 +72,9 @@ typedef struct server_config_s {
     int session_timeout;
     int rate_limit_window;
     int rate_limit_max;
+    char ffmpeg_path[256];
+    char ffprobe_path[256];
+    int thumbnail_time_offset;
 } server_config_t;
 
 extern server_config_t g_config;

@@ -616,6 +616,12 @@ int load_env_config(void) {
                 g_config.rate_limit_window = atoi(value);
             } else if (strcmp(key, "RATE_LIMIT_MAX_REQUESTS") == 0) {
                 g_config.rate_limit_max = atoi(value);
+            } else if (strcmp(key, "FFMPEG_PATH") == 0) {
+                strncpy(g_config.ffmpeg_path, value, sizeof(g_config.ffmpeg_path) - 1);
+            } else if (strcmp(key, "FFPROBE_PATH") == 0) {
+                strncpy(g_config.ffprobe_path, value, sizeof(g_config.ffprobe_path) - 1);
+            } else if (strcmp(key, "THUMBNAIL_TIME_OFFSET") == 0) {
+                g_config.thumbnail_time_offset = atoi(value);
             }
         }
     }
