@@ -273,9 +273,12 @@ int handle_get_video_info_secure(socket_t client_socket, const char *body, const
         return -1;
     }
 
-    // 응답 전송
+    // 사용자의 시청 위치 가져오기
+    int watch_position = db_get_watch_position(session.user_id, video_id);
+
+    // 응답 전송 (시청 위치 포함)
     char response[3072];
-    snprintf(response, sizeof(response), "{\"success\":true,\"video\":%s}", result);
+    snprintf(response, sizeof(response), "{\"success\":true,\"video\":%s,\"watchPosition\":%d}", result, watch_position);
     send_json_response(client_socket, 200, response, strlen(response));
 
     return 0;
