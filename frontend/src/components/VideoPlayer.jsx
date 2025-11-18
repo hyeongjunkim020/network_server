@@ -287,7 +287,7 @@ const VideoPlayer = () => {
 
   return (
     <div
-      className="cinema-root"
+      className={`cinema-root ${!showContinueModal && !controlsVisible ? 'hide-cursor' : ''}`}
       ref={rootRef}
       onMouseMove={handleMouseActivity}
       onMouseLeave={() => setControlsVisible(false)}
