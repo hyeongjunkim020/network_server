@@ -273,9 +273,12 @@ int handle_get_video_info_secure(socket_t client_socket, const char *body, const
         return -1;
     }
 
-    // 응답 전송
+    // 사용자의 시청 위치 가져오기
+    int watch_position = db_get_watch_position(session.user_id, video_id);
+
+    // 응답 전송 (시청 위치 포함)
     char response[3072];
-    snprintf(response, sizeof(response), "{\"success\":true,\"video\":%s}", result);
+    snprintf(response, sizeof(response), "{\"success\":true,\"video\":%s,\"watchPosition\":%d}", result, watch_position);
     send_json_response(client_socket, 200, response, strlen(response));
 
     return 0;
@@ -1310,6 +1313,9 @@ int handle_admin_delete_video_secure(socket_t client_socket, const char *video_i
 int handle_admin_scan_videos_secure(socket_t client_socket, const char *request) {
     session_t session;
     extern server_config_t g_config;
+#ifdef _WIN32
+    extern int scan_and_register_videos_win(const char *video_dir, const char *thumbnail_dir);
+#endif
 
     if (require_admin(client_socket, request, &session) != 0) {
         return -1;
@@ -1318,7 +1324,12 @@ int handle_admin_scan_videos_secure(socket_t client_socket, const char *request)
     printf("[Admin] 영상 폴더 스캔 요청 (사용자 ID: %d)\n", session.user_id);
 
     // 폴더 스캔 및 DB 동기화
-    int count = scan_and_register_videos(g_config.upload_dir, g_config.thumbnail_dir);
+    int count =
+#ifdef _WIN32
+        scan_and_register_videos_win(g_config.upload_dir, g_config.thumbnail_dir);
+#else
+        scan_and_register_videos(g_config.upload_dir, g_config.thumbnail_dir);
+#endif
 
     char response[256];
     if (count >= 0) {

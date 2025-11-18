@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { videoAPI, watchHistoryAPI } from '../services/api';
 import { logout } from '../services/auth';
 import CONFIG from '../config';
+import ContinueWatchingModal from './ContinueWatchingModal';
 
 const HIDE_DELAY = 3000;
 
@@ -42,6 +43,8 @@ const VideoPlayer = () => {
   const [previewImage, setPreviewImage] = useState('');
   const [savedPosition, setSavedPosition] = useState(0);
   const [error, setError] = useState('');
+  const [showContinueModal, setShowContinueModal] = useState(false);
+  const [userChoice, setUserChoice] = useState(null);
 
   const sourceUrl = video ? `${CONFIG.API_BASE_URL}/${video.file_path}` : '';
 
@@ -98,19 +101,34 @@ const VideoPlayer = () => {
     if (!video || !videoRef.current) return;
 
     const videoEl = videoRef.current;
-    const startPlayback = () => {
-      if (savedPosition > 1 && savedPosition < (videoEl.duration || Infinity)) {
+
+    const handleMetadataLoaded = () => {
+      const hasSavedPosition = savedPosition > 5 && savedPosition < (videoEl.duration || Infinity) * 0.9;
+
+      if (hasSavedPosition && userChoice === null) {
+        // 저장된 시청 위치가 있으면 모달 표시
+        setShowContinueModal(true);
+        setControlsVisible(true);
+      } else if (userChoice === 'continue') {
+        // 이어보기 선택
         videoEl.currentTime = savedPosition;
+        videoEl.play().catch(() => setControlsVisible(true));
+      } else if (userChoice === 'start-over') {
+        // 처음부터 보기 선택
+        videoEl.currentTime = 0;
+        videoEl.play().catch(() => setControlsVisible(true));
+      } else if (!hasSavedPosition) {
+        // 저장된 위치가 없으면 바로 재생
+        videoEl.play().catch(() => setControlsVisible(true));
       }
-      videoEl.play().catch(() => setControlsVisible(true));
     };
 
     if (videoEl.readyState >= 1) {
-      startPlayback();
+      handleMetadataLoaded();
     } else {
-      videoEl.addEventListener('loadedmetadata', startPlayback, { once: true });
+      videoEl.addEventListener('loadedmetadata', handleMetadataLoaded, { once: true });
     }
-  }, [video, savedPosition]);
+  }, [video, savedPosition, userChoice]);
 
   useEffect(() => {
     const videoEl = videoRef.current;
@@ -239,6 +257,22 @@ const VideoPlayer = () => {
     }
   };
 
+  const handleContinue = () => {
+    setUserChoice('continue');
+    setShowContinueModal(false);
+  };
+
+  const handleStartOver = () => {
+    setUserChoice('start-over');
+    setShowContinueModal(false);
+  };
+
+  const handleModalClose = () => {
+    setShowContinueModal(false);
+    // 모달을 닫으면 처음부터 재생
+    setUserChoice('start-over');
+  };
+
   if (loading) {
     return <div className="loading">영상 불러오는 중...</div>;
   }
@@ -253,7 +287,7 @@ const VideoPlayer = () => {
 
   return (
     <div
-      className="cinema-root"
+      className={`cinema-root ${!showContinueModal && !controlsVisible ? 'hide-cursor' : ''}`}
       ref={rootRef}
       onMouseMove={handleMouseActivity}
       onMouseLeave={() => setControlsVisible(false)}
@@ -363,6 +397,16 @@ const VideoPlayer = () => {
         style={{ display: 'none' }}
       />
       <canvas ref={previewCanvasRef} style={{ display: 'none' }} />
+
+      {showContinueModal && (
+        <ContinueWatchingModal
+          position={savedPosition}
+          duration={duration}
+          onContinue={handleContinue}
+          onStartOver={handleStartOver}
+          onClose={handleModalClose}
+        />
+      )}
     </div>
   );
 };

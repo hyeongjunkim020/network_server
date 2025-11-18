@@ -1674,3 +1674,137 @@ int scan_and_register_videos(const char *video_dir, const char *thumbnail_dir) {
     return count;
 #endif
 }
+
+#ifdef _WIN32
+/* Windows-specific implementation using platform_list_directory */
+typedef struct {
+    const char *video_dir;
+    const char *thumbnail_dir;
+    int count;
+} video_scan_context_t;
+
+static int scan_video_entry_callback(const char *entry_name, void *user_data) {
+    video_scan_context_t *ctx = (video_scan_context_t *)user_data;
+    if (!ctx || !entry_name) return 0;
+
+    const char *ext = strrchr(entry_name, '.');
+    if (!ext) return 0;
+
+    if (_stricmp(ext, ".mp4") != 0 &&
+        _stricmp(ext, ".mkv") != 0 &&
+        _stricmp(ext, ".avi") != 0 &&
+        _stricmp(ext, ".mov") != 0 &&
+        _stricmp(ext, ".webm") != 0) {
+        return 0;
+    }
+
+    char entry_name_copy[256];
+    strncpy(entry_name_copy, entry_name, sizeof(entry_name_copy) - 1);
+    entry_name_copy[sizeof(entry_name_copy) - 1] = '\0';
+
+    char display_name[256];
+    strncpy(display_name, entry_name_copy, sizeof(display_name) - 1);
+    display_name[sizeof(display_name) - 1] = '\0';
+
+    video_scan_context_t *c = ctx;
+    char file_path[512];
+    if (platform_path_join(c->video_dir, entry_name_copy, file_path, sizeof(file_path)) != 0) {
+        return 0;
+    }
+
+    char original_relative[512];
+    snprintf(original_relative, sizeof(original_relative), "public/videos/%s", entry_name_copy);
+
+    char safe_filename[256];
+    build_safe_filename(entry_name_copy, safe_filename, sizeof(safe_filename), "video");
+    if (strcmp(safe_filename, entry_name_copy) != 0) {
+        ensure_unique_filename(c->video_dir, safe_filename, sizeof(safe_filename));
+        char new_path[512];
+        if (platform_path_join(c->video_dir, safe_filename, new_path, sizeof(new_path)) == 0) {
+            if (rename(file_path, new_path) == 0) {
+                strncpy(file_path, new_path, sizeof(file_path) - 1);
+                file_path[sizeof(file_path) - 1] = '\0';
+                strncpy(entry_name_copy, safe_filename, sizeof(entry_name_copy) - 1);
+                entry_name_copy[sizeof(entry_name_copy) - 1] = '\0';
+            }
+        }
+    }
+
+    struct stat file_stat;
+    if (stat(file_path, &file_stat) != 0) {
+        fprintf(stderr, "[Error] 파일 정보 조회 실패: %s\n", file_path);
+        return 0;
+    }
+
+    double duration = get_video_duration_safe(file_path);
+
+    char relative_file_path[512];
+    snprintf(relative_file_path, sizeof(relative_file_path), "public/videos/%s", entry_name_copy);
+
+    char title[256];
+    strncpy(title, display_name, sizeof(title) - 1);
+    title[sizeof(title) - 1] = '\0';
+    char *title_dot = strrchr(title, '.');
+    if (title_dot) *title_dot = '\0';
+
+    char slug_base[256];
+    strncpy(slug_base, entry_name_copy, sizeof(slug_base) - 1);
+    slug_base[sizeof(slug_base) - 1] = '\0';
+    char *slug_dot = strrchr(slug_base, '.');
+    if (slug_dot) *slug_dot = '\0';
+
+    char thumb_relative[512];
+    snprintf(thumb_relative, sizeof(thumb_relative), "public/thumbnails/%s.jpg",
+             slug_base[0] ? slug_base : "thumbnail");
+
+    int existing_new = db_video_exists_by_path(relative_file_path);
+    if (existing_new > 0) {
+        update_video_metadata_if_needed(existing_new, duration, file_stat.st_size);
+        printf("[스캔] 이미 등록된 파일: %s\n", entry_name_copy);
+        return 0;
+    }
+
+    int existing_old = db_video_exists_by_path(original_relative);
+    if (existing_old > 0) {
+        if (generate_thumbnail_auto(file_path, c->thumbnail_dir) != 0) {
+            fprintf(stderr, "[Warning] 썸네일 생성 실패: %s\n", file_path);
+        }
+        db_update_video_paths(existing_old, relative_file_path, thumb_relative);
+        update_video_metadata_if_needed(existing_old, duration, file_stat.st_size);
+        printf("[스캔] 경로 업데이트: %s -> %s\n", original_relative, relative_file_path);
+        return 0;
+    }
+
+    if (generate_thumbnail_auto(file_path, c->thumbnail_dir) != 0) {
+        fprintf(stderr, "[Warning] 썸네일 생성 실패: %s\n", file_path);
+        thumb_relative[0] = '\0';
+    }
+
+    if (db_add_video(title, relative_file_path, thumb_relative, duration, file_stat.st_size) > 0) {
+        c->count++;
+        printf("[스캔] 새 비디오 등록: %s (%.1fMB, %.1f초)\n",
+               title, file_stat.st_size / (1024.0 * 1024.0), duration);
+    }
+
+    return 0;
+}
+
+int scan_and_register_videos_win(const char *video_dir, const char *thumbnail_dir) {
+    if (!video_dir || !thumbnail_dir || !g_db_pool) return -1;
+
+    video_scan_context_t ctx;
+    ctx.video_dir = video_dir;
+    ctx.thumbnail_dir = thumbnail_dir;
+    ctx.count = 0;
+
+    printf("[스캔] 비디오 폴더 스캔 시작(Windows): %s\n", video_dir);
+
+    if (platform_list_directory(video_dir, scan_video_entry_callback, &ctx) != 0) {
+        fprintf(stderr, "[Error] 비디오 디렉터리 열기 실패: %s\n", video_dir);
+        return -1;
+    }
+
+    printf("[스캔] 완료: %d개의 비디오가 등록되었습니다\n", ctx.count);
+    return ctx.count;
+}
+#endif /* _WIN32 */

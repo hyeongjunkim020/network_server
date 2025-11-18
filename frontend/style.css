@@ -903,6 +903,10 @@ html {
     inset: 0;
     background: #000;
     overflow: hidden;
+    cursor: default;
+}
+
+.cinema-root.hide-cursor {
     cursor: none;
 }
 

@@ -42,14 +42,17 @@ if /I "%CLEAN%"=="clean" (
     if exist "%BUILD_DIR%" rd /s /q "%BUILD_DIR%"
 )
 
-REM 5) Configure CMake (no presets)
+REM 5) Configure CMake (force MSVC + vcpkg toolchain)
 if not exist "%BUILD_DIR%" mkdir "%BUILD_DIR%"
 
 echo [Configure] Source = .
 echo [Configure] Build  = %BUILD_DIR%
 echo [Configure] Config = %CONFIG%
 
-cmake -S . -B "%BUILD_DIR%" -DCMAKE_BUILD_TYPE=%CONFIG%
+cmake -S . -B "%BUILD_DIR%" ^
+  -G "Visual Studio 17 2022" -A x64 ^
+  -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake ^
+  -DCMAKE_BUILD_TYPE=%CONFIG%
 if errorlevel 1 (
     echo [Error] CMake configure failed.
     exit /b 1
