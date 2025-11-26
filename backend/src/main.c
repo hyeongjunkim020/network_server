@@ -16,8 +16,19 @@
 #include "auth.h"
 #include "database.h"
 
+#ifdef ENABLE_QUIC
+#include "platform/platform_quic.h"
+#include "quic/quic_server.h"
+#endif
+
 // 전역 서버 실행 플래그
 extern volatile int server_running;
+
+#ifdef ENABLE_QUIC
+// QUIC 서버 인스턴스
+static quic_server_t *g_quic_server = NULL;
+static platform_thread_t g_quic_thread;
+#endif
 
 // 함수 프로토타입
 extern int start_server_secure(int port);
@@ -29,6 +40,12 @@ extern int cleanup_expired_sessions(void);
 void signal_handler(int sig) {
     if (sig == SIGINT || sig == SIGTERM) {
         printf("\n[시그널] 서버를 안전하게 종료합니다...\n");
+#ifdef ENABLE_QUIC
+        if (g_quic_server) {
+            printf("[QUIC] QUIC 서버 종료 중...\n");
+            quic_server_stop(g_quic_server);
+        }
+#endif
         stop_server_secure();
     }
 }
@@ -51,6 +68,10 @@ int main(int argc, char *argv[]) {
 
     (void)argc; // 미사용 매개변수 경고 억제
     (void)argv;
+
+    /* 로그가 파일로 리다이렉트될 때도 바로 flush 하도록 설정 */
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
 
     printf("========================================\n");
     printf("  보안 OTT 영상 스트리밍 서버    \n");
@@ -163,7 +184,59 @@ int main(int argc, char *argv[]) {
     printf("  ✅ CORS 헤더: 활성화\n");
     printf("  ✅ 보안 헤더: 활성화\n");
     printf("  ✅ 세션 관리: 활성화\n");
+#ifdef ENABLE_QUIC
+    if (g_config.quic_enabled) {
+        printf("  ✅ QUIC/HTTP3: 활성화 (포트 %d)\n", g_config.quic_port);
+        printf("  ✅ TLS 1.3: 활성화\n");
+        if (g_config.quic_enable_0rtt) {
+            printf("  ✅ 0-RTT 재연결: 활성화\n");
+        }
+        if (g_config.quic_cc_algo == 1) {
+            printf("  ✅ BBR 혼잡 제어: 활성화\n");
+        }
+        if (g_config.quic_enable_migration) {
+            printf("  ✅ 연결 이관: 활성화\n");
+        }
+    }
+#endif
     printf("\n");
+
+#ifdef ENABLE_QUIC
+    // QUIC/HTTP3 서버 시작
+    if (g_config.quic_enabled) {
+        printf("[QUIC] QUIC/HTTP3 서버 초기화 중...\n");
+
+        // QUIC 서브시스템 초기화
+        if (quic_init() < 0) {
+            fprintf(stderr, "[QUIC] QUIC 서브시스템 초기화 실패\n");
+        } else {
+            // 설정 구성 (platform_quic.h의 구조체 사용)
+            quic_server_config_t quic_config = {
+                .port = g_config.quic_port,
+                .cert_path = g_config.quic_cert_path,
+                .key_path = g_config.quic_key_path,
+                .idle_timeout_ms = QUIC_IDLE_TIMEOUT,
+                .max_streams = QUIC_MAX_STREAMS,
+                .enable_0rtt = g_config.quic_enable_0rtt ? true : false,
+                .cc_algo = g_config.quic_cc_algo == 1 ? QUIC_CC_BBR : QUIC_CC_CUBIC,
+                .enable_migration = g_config.quic_enable_migration ? true : false
+            };
+
+            g_quic_server = quic_server_create(&quic_config);
+            if (g_quic_server) {
+                if (platform_thread_create(&g_quic_thread, quic_server_thread_entry, g_quic_server) == 0) {
+                    printf("[QUIC] QUIC 서버가 %d 포트에서 시작되었습니다\n", g_config.quic_port);
+                } else {
+                    fprintf(stderr, "[QUIC] QUIC 서버 스레드 시작 실패\n");
+                    quic_server_destroy(g_quic_server);
+                    g_quic_server = NULL;
+                }
+            } else {
+                fprintf(stderr, "[QUIC] QUIC 서버 생성 실패\n");
+            }
+        }
+    }
+#endif
 
     // 서버 시작
     printf("[서버] 보안 서버를 %d 포트에서 시작합니다...\n", port);
@@ -178,6 +251,20 @@ int main(int argc, char *argv[]) {
 
     // 정리 작업
     printf("\n[정리] 서버 종료 중...\n");
+
+#ifdef ENABLE_QUIC
+    // QUIC 서버 정리
+    if (g_quic_server) {
+        printf("[QUIC] QUIC 서버 정리 중...\n");
+        quic_server_stop(g_quic_server);
+        platform_thread_join(&g_quic_thread);
+        quic_server_destroy(g_quic_server);
+        g_quic_server = NULL;
+        quic_cleanup();
+        printf("[QUIC] QUIC 서버 정리 완료\n");
+    }
+#endif
+
     cleanup_database();
     platform_network_cleanup();
 

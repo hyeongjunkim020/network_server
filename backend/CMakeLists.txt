@@ -68,12 +68,77 @@ else()
     find_library(CJSON_LIBRARIES cjson)
 endif()
 
+# QUIC/HTTP3 Support (Optional)
+option(ENABLE_QUIC "Enable QUIC/HTTP3 support" OFF)
+
+if(ENABLE_QUIC)
+    message(STATUS "QUIC/HTTP3 support: ENABLED")
+    add_definitions(-DENABLE_QUIC)
+
+    # ngtcp2 - QUIC library
+    if(APPLE)
+        # macOS with Homebrew (package name: libngtcp2)
+        find_path(NGTCP2_INCLUDE_DIR ngtcp2/ngtcp2.h
+            PATHS /opt/homebrew/opt/libngtcp2/include /opt/homebrew/include /usr/local/include)
+        find_library(NGTCP2_LIBRARY ngtcp2
+            PATHS /opt/homebrew/opt/libngtcp2/lib /opt/homebrew/lib /usr/local/lib)
+        find_library(NGTCP2_CRYPTO_OPENSSL_LIBRARY ngtcp2_crypto_ossl
+            PATHS /opt/homebrew/opt/libngtcp2/lib /opt/homebrew/lib /usr/local/lib)
+    elseif(WIN32)
+        # Windows - vcpkg
+        find_path(NGTCP2_INCLUDE_DIR ngtcp2/ngtcp2.h)
+        find_library(NGTCP2_LIBRARY ngtcp2)
+        find_library(NGTCP2_CRYPTO_OPENSSL_LIBRARY ngtcp2_crypto_ossl ngtcp2_crypto_openssl ngtcp2_crypto_quictls)
+    else()
+        # Linux
+        find_path(NGTCP2_INCLUDE_DIR ngtcp2/ngtcp2.h)
+        find_library(NGTCP2_LIBRARY ngtcp2)
+        find_library(NGTCP2_CRYPTO_OPENSSL_LIBRARY ngtcp2_crypto_ossl ngtcp2_crypto_openssl ngtcp2_crypto_quictls)
+    endif()
+
+    # nghttp3 - HTTP/3 library
+    if(APPLE)
+        # macOS with Homebrew (package name: libnghttp3)
+        find_path(NGHTTP3_INCLUDE_DIR nghttp3/nghttp3.h
+            PATHS /opt/homebrew/opt/libnghttp3/include /opt/homebrew/include /usr/local/include)
+        find_library(NGHTTP3_LIBRARY nghttp3
+            PATHS /opt/homebrew/opt/libnghttp3/lib /opt/homebrew/lib /usr/local/lib)
+    elseif(WIN32)
+        find_path(NGHTTP3_INCLUDE_DIR nghttp3/nghttp3.h)
+        find_library(NGHTTP3_LIBRARY nghttp3)
+    else()
+        find_path(NGHTTP3_INCLUDE_DIR nghttp3/nghttp3.h)
+        find_library(NGHTTP3_LIBRARY nghttp3)
+    endif()
+
+    # Validate QUIC dependencies
+    if(NOT NGTCP2_LIBRARY OR NOT NGTCP2_CRYPTO_OPENSSL_LIBRARY)
+        message(FATAL_ERROR "ngtcp2 not found. Install with: brew install ngtcp2 (macOS) or apt install libngtcp2-dev (Linux)")
+    endif()
+
+    if(NOT NGHTTP3_LIBRARY)
+        message(FATAL_ERROR "nghttp3 not found. Install with: brew install nghttp3 (macOS) or apt install libnghttp3-dev (Linux)")
+    endif()
+
+    set(QUIC_INCLUDE_DIRS ${NGTCP2_INCLUDE_DIR} ${NGHTTP3_INCLUDE_DIR})
+    set(QUIC_LIBRARIES ${NGTCP2_LIBRARY} ${NGTCP2_CRYPTO_OPENSSL_LIBRARY} ${NGHTTP3_LIBRARY})
+
+    message(STATUS "ngtcp2: ${NGTCP2_LIBRARY}")
+    message(STATUS "ngtcp2_crypto_openssl: ${NGTCP2_CRYPTO_OPENSSL_LIBRARY}")
+    message(STATUS "nghttp3: ${NGHTTP3_LIBRARY}")
+else()
+    message(STATUS "QUIC/HTTP3 support: DISABLED (use -DENABLE_QUIC=ON to enable)")
+    set(QUIC_INCLUDE_DIRS "")
+    set(QUIC_LIBRARIES "")
+endif()
+
 # Include directories
 include_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${SQLite3_INCLUDE_DIRS}
     ${OPENSSL_INCLUDE_DIR}
     ${CJSON_INCLUDE_DIR}
+    ${QUIC_INCLUDE_DIRS}
 )
 
 # Source files
@@ -97,6 +162,18 @@ set(SOURCES
     src/platform/platform_fs.c
 )
 
+# QUIC source files (conditional)
+if(ENABLE_QUIC)
+    list(APPEND SOURCES
+        src/platform/platform_quic.c
+        src/quic/quic_server.c
+        src/quic/quic_connection.c
+        src/quic/quic_stream.c
+        src/quic/quic_crypto.c
+        src/quic/http3_handler.c
+    )
+endif()
+
 # Create executable
 add_executable(ott_server ${SOURCES})
 
@@ -106,6 +183,7 @@ target_link_libraries(ott_server
     ${SQLite3_LIBRARIES}
     ${OPENSSL_LIBRARIES}
     ${CJSON_LIBRARIES}
+    ${QUIC_LIBRARIES}
 )
 
 # Platform-specific libraries
@@ -169,6 +247,13 @@ message(STATUS "C Compiler: ${CMAKE_C_COMPILER}")
 message(STATUS "SQLite3: ${SQLite3_LIBRARIES}")
 message(STATUS "OpenSSL: ${OPENSSL_LIBRARIES}")
 message(STATUS "cJSON: ${CJSON_LIBRARIES}")
+if(ENABLE_QUIC)
+    message(STATUS "QUIC/HTTP3: ENABLED")
+    message(STATUS "  ngtcp2: ${NGTCP2_LIBRARY}")
+    message(STATUS "  nghttp3: ${NGHTTP3_LIBRARY}")
+else()
+    message(STATUS "QUIC/HTTP3: DISABLED")
+endif()
 message(STATUS "==========================================")
 message(STATUS "")
 

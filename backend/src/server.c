@@ -17,6 +17,10 @@
 #include "api.h"
 #include "auth.h"
 
+#ifdef ENABLE_QUIC
+#include "platform/platform_quic.h"
+#endif
+
 static socket_t server_socket = INVALID_SOCKET_VALUE;
 volatile int server_running = 0;
 
@@ -24,6 +28,27 @@ volatile int server_running = 0;
 static thread_pool_t *server_thread_pool = NULL;
 #define THREAD_POOL_SIZE 10      // 워커 스레드 개수
 #define TASK_QUEUE_SIZE 100      // 대기 큐 크기
+
+#ifdef ENABLE_QUIC
+/*
+ * Alt-Svc 헤더 추가 (HTTP/3 지원 광고)
+ * 브라우저에게 QUIC/HTTP3 사용 가능함을 알림
+ */
+static void add_alt_svc_header(char *headers, size_t headers_size) {
+    if (g_config.quic_enabled && g_config.quic_port > 0) {
+        char alt_svc[128];
+        snprintf(alt_svc, sizeof(alt_svc),
+                 "Alt-Svc: h3=\":%d\"; ma=86400\r\n",
+                 g_config.quic_port);
+
+        size_t current_len = strlen(headers);
+        size_t alt_svc_len = strlen(alt_svc);
+        if (current_len + alt_svc_len < headers_size) {
+            strcat(headers, alt_svc);
+        }
+    }
+}
+#endif
 
 static const char* get_effective_upload_dir(void) {
     return (g_config.upload_dir[0] != '\0') ? g_config.upload_dir : DEFAULT_UPLOAD_DIR;
@@ -288,6 +313,9 @@ int send_http_response(socket_t client_socket, int status_code,
     // CORS와 보안 헤더 추가
     add_cors_headers(headers, sizeof(headers));
     add_security_headers(headers, sizeof(headers));
+#ifdef ENABLE_QUIC
+    add_alt_svc_header(headers, sizeof(headers));
+#endif
     strcat(headers, "\r\n");
 
     // 헤더 전송
@@ -416,6 +444,9 @@ int send_file_response_secure_with_range(socket_t client_socket, const char *bas
 
         add_cors_headers(headers, sizeof(headers));
         add_security_headers(headers, sizeof(headers));
+#ifdef ENABLE_QUIC
+        add_alt_svc_header(headers, sizeof(headers));
+#endif
         strcat(headers, "Cache-Control: no-cache\r\n");
         strcat(headers, "\r\n");
 
@@ -446,6 +477,9 @@ int send_file_response_secure_with_range(socket_t client_socket, const char *bas
 
         add_cors_headers(headers, sizeof(headers));
         add_security_headers(headers, sizeof(headers));
+#ifdef ENABLE_QUIC
+        add_alt_svc_header(headers, sizeof(headers));
+#endif
         strcat(headers, "Cache-Control: public, max-age=3600\r\n");
         strcat(headers, "\r\n");
 

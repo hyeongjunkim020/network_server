@@ -656,6 +656,28 @@ int load_env_config(void) {
             } else if (strcmp(key, "THUMBNAIL_TIME_OFFSET") == 0) {
                 g_config.thumbnail_time_offset = atoi(value);
             }
+#ifdef ENABLE_QUIC
+            // QUIC/HTTP3 설정
+            else if (strcmp(key, "QUIC_ENABLED") == 0) {
+                g_config.quic_enabled = (strcmp(value, "true") == 0 || strcmp(value, "1") == 0);
+            } else if (strcmp(key, "QUIC_PORT") == 0) {
+                g_config.quic_port = atoi(value);
+            } else if (strcmp(key, "QUIC_CERT_PATH") == 0) {
+                strncpy(g_config.quic_cert_path, value, sizeof(g_config.quic_cert_path) - 1);
+            } else if (strcmp(key, "QUIC_KEY_PATH") == 0) {
+                strncpy(g_config.quic_key_path, value, sizeof(g_config.quic_key_path) - 1);
+            } else if (strcmp(key, "QUIC_ENABLE_0RTT") == 0) {
+                g_config.quic_enable_0rtt = (strcmp(value, "true") == 0 || strcmp(value, "1") == 0);
+            } else if (strcmp(key, "QUIC_CONGESTION_CONTROL") == 0) {
+                if (strcmp(value, "bbr") == 0) {
+                    g_config.quic_cc_algo = 1;  // BBR
+                } else {
+                    g_config.quic_cc_algo = 0;  // CUBIC (default)
+                }
+            } else if (strcmp(key, "QUIC_ENABLE_MIGRATION") == 0) {
+                g_config.quic_enable_migration = (strcmp(value, "true") == 0 || strcmp(value, "1") == 0);
+            }
+#endif
         }
     }
     fclose(env_file);
@@ -663,6 +685,21 @@ int load_env_config(void) {
     normalize_directory_path(g_config.db_path, sizeof(g_config.db_path), env_dir, DEFAULT_DB_PATH);
     normalize_directory_path(g_config.upload_dir, sizeof(g_config.upload_dir), env_dir, DEFAULT_UPLOAD_DIR);
     normalize_directory_path(g_config.thumbnail_dir, sizeof(g_config.thumbnail_dir), env_dir, DEFAULT_THUMBNAIL_DIR);
+
+#ifdef ENABLE_QUIC
+    // QUIC 인증서 경로 정규화
+    if (g_config.quic_cert_path[0] != '\0') {
+        normalize_directory_path(g_config.quic_cert_path, sizeof(g_config.quic_cert_path), env_dir, NULL);
+    }
+    if (g_config.quic_key_path[0] != '\0') {
+        normalize_directory_path(g_config.quic_key_path, sizeof(g_config.quic_key_path), env_dir, NULL);
+    }
+
+    // QUIC 기본값 설정
+    if (g_config.quic_enabled && g_config.quic_port == 0) {
+        g_config.quic_port = DEFAULT_QUIC_PORT;
+    }
+#endif
 
     // 필수 설정 검증
     if (strlen(g_config.jwt_secret) == 0) {
@@ -690,6 +727,16 @@ int load_env_config(void) {
     printf("  데이터베이스 경로: %s\n", g_config.db_path);
     printf("  CORS 오리진: %s\n", g_config.cors_origin);
     printf("  JWT 만료 시간: %d 초\n", g_config.jwt_expiry_seconds);
+
+#ifdef ENABLE_QUIC
+    if (g_config.quic_enabled) {
+        printf("  QUIC 포트: %d\n", g_config.quic_port);
+        printf("  QUIC 인증서: %s\n", g_config.quic_cert_path);
+        printf("  QUIC 0-RTT: %s\n", g_config.quic_enable_0rtt ? "활성화" : "비활성화");
+        printf("  QUIC 혼잡 제어: %s\n", g_config.quic_cc_algo == 1 ? "BBR" : "CUBIC");
+        printf("  QUIC 연결 이관: %s\n", g_config.quic_enable_migration ? "활성화" : "비활성화");
+    }
+#endif
 
     return 0;
 }

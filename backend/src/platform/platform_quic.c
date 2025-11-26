@@ -1,0 +1,1672 @@
+/*
+ * QUIC Platform Implementation
+ * Cross-platform QUIC/HTTP3 support using ngtcp2 and nghttp3
+ */
+
+#ifdef ENABLE_QUIC
+
+#include "platform_quic.h"
+#include "platform_thread.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <assert.h>
+#include <openssl/rand.h>
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/time.h>
+#endif
+
+/* ============================================
+ * Utility Functions
+ * ============================================ */
+
+/* Secret for generating/verifying Retry token */
+static uint8_t g_retry_secret[32];
+static bool g_retry_secret_initialized = false;
+
+ngtcp2_tstamp quic_timestamp(void) {
+#ifdef _WIN32
+    LARGE_INTEGER freq, count;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&count);
+    return (ngtcp2_tstamp)(count.QuadPart * NGTCP2_SECONDS / freq.QuadPart);
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (ngtcp2_tstamp)(ts.tv_sec * NGTCP2_SECONDS + ts.tv_nsec);
+#endif
+}
+
+int quic_random_bytes(uint8_t *buf, size_t len) {
+    if (RAND_bytes(buf, (int)len) != 1) {
+        return -1;
+    }
+    return 0;
+}
+
+int quic_generate_cid(ngtcp2_cid *cid, size_t len) {
+    if (len > NGTCP2_MAX_CIDLEN) {
+        len = NGTCP2_MAX_CIDLEN;
+    }
+    cid->datalen = len;
+    return quic_random_bytes(cid->data, len);
+}
+
+const char* quic_strerror(int error_code) {
+    return ngtcp2_strerror(error_code);
+}
+
+static int quic_connection_check(quic_connection_t *conn, const char *where) {
+    if (!conn || conn->magic != QUIC_CONN_MAGIC) {
+        fprintf(stderr,
+                "[QUIC] INVALID connection in %s: conn=%p magic=0x%x\n",
+                where, (void *)conn, conn ? conn->magic : 0);
+        return -1;
+    }
+    return 0;
+}
+
+/* Send Retry packet and token */
+static int quic_send_retry(quic_server_t *server, const ngtcp2_pkt_hd *hd,
+                           const struct sockaddr *remote_addr,
+                           socklen_t remote_addrlen) {
+    if (!g_retry_secret_initialized) {
+        fprintf(stderr, "[QUIC] Retry secret not initialized\n");
+        return -1;
+    }
+
+    ngtcp2_cid retry_scid;
+    if (quic_generate_cid(&retry_scid, QUIC_CID_LEN) != 0) {
+        fprintf(stderr, "[QUIC] Failed to generate retry SCID\n");
+        return -1;
+    }
+
+    uint8_t token[NGTCP2_CRYPTO_MAX_RETRY_TOKENLEN];
+    ngtcp2_ssize tokenlen = ngtcp2_crypto_generate_retry_token(
+        token, g_retry_secret, sizeof(g_retry_secret), hd->version,
+        (const ngtcp2_sockaddr *)remote_addr, remote_addrlen,
+        &retry_scid, &hd->dcid, quic_timestamp());
+    if (tokenlen < 0) {
+        fprintf(stderr, "[QUIC] Failed to generate retry token\n");
+        return -1;
+    }
+
+    uint8_t buf[QUIC_MAX_PKTLEN];
+    ngtcp2_ssize pktlen = ngtcp2_crypto_write_retry(
+        buf, sizeof(buf), hd->version, &hd->scid, &retry_scid,
+        &hd->dcid, token, (size_t)tokenlen);
+    if (pktlen < 0) {
+        fprintf(stderr, "[QUIC] Failed to write retry packet\n");
+        return -1;
+    }
+
+    ssize_t sent = sendto(server->socket, (const char *)buf, (int)pktlen, 0,
+                          remote_addr, remote_addrlen);
+    if (sent < 0) {
+        fprintf(stderr, "[QUIC] Failed to send retry packet: errno=%d\n", errno);
+        return -1;
+    }
+
+    printf("[QUIC] Sent Retry packet (tokenlen=%zd) to client\n", (size_t)tokenlen);
+    return 0;
+}
+
+/* ngtcp2 callback helper to retrieve connection from OpenSSL app data */
+static ngtcp2_conn* quic_get_conn(ngtcp2_crypto_conn_ref *conn_ref) {
+    if (!conn_ref || !conn_ref->user_data) {
+        fprintf(stderr, "[QUIC] get_conn: invalid conn_ref\n");
+        return NULL;
+    }
+    quic_connection_t *qconn = (quic_connection_t *)conn_ref->user_data;
+    if (quic_connection_check(qconn, "get_conn") != 0 || !qconn->conn) {
+        fprintf(stderr, "[QUIC] get_conn: missing connection object (%p)\n", qconn);
+        return NULL;
+    }
+    return qconn->conn;
+}
+
+int quic_init(void) {
+    /* Initialize OpenSSL */
+    SSL_library_init();
+    SSL_load_error_strings();
+    OpenSSL_add_all_algorithms();
+    if (ngtcp2_crypto_ossl_init() != 0) {
+        fprintf(stderr, "[QUIC] Failed to initialize ngtcp2 OpenSSL crypto\n");
+        return -1;
+    }
+    if (!g_retry_secret_initialized) {
+        if (quic_random_bytes(g_retry_secret, sizeof(g_retry_secret)) != 0) {
+            fprintf(stderr, "[QUIC] Failed to initialize retry token secret\n");
+            return -1;
+        }
+        g_retry_secret_initialized = true;
+    }
+    return 0;
+}
+
+void quic_cleanup(void) {
+    EVP_cleanup();
+    ERR_free_strings();
+}
+
+/* ============================================
+ * TLS Context Setup
+ * ============================================ */
+
+/* ALPN callback for HTTP/3 protocol negotiation */
+static int quic_alpn_select_callback(SSL *ssl, const unsigned char **out,
+                                      unsigned char *outlen, const unsigned char *in,
+                                      unsigned int inlen, void *arg) {
+    (void)ssl;
+    (void)arg;
+
+    /* Parse client ALPN list and look for "h3" */
+    const unsigned char *p = in;
+    const unsigned char *end = in + inlen;
+
+    while (p < end) {
+        unsigned char len = *p++;
+        if (p + len > end) {
+            break;
+        }
+        /* Check for "h3" (HTTP/3) */
+        if (len == 2 && p[0] == 'h' && p[1] == '3') {
+            *out = p;
+            *outlen = len;
+            printf("[QUIC] ALPN: Selected h3 protocol\n");
+            return SSL_TLSEXT_ERR_OK;
+        }
+        p += len;
+    }
+
+    /* No h3 found - fail the handshake */
+    fprintf(stderr, "[QUIC] ALPN: Client did not offer h3 protocol\n");
+    return SSL_TLSEXT_ERR_ALERT_FATAL;
+}
+
+/* SSL Info Callback for TLS state/alert tracking */
+static void quic_ssl_info_cb(const SSL *ssl, int where, int ret) {
+    const char *str = "";
+    int w = where & ~SSL_ST_MASK;
+
+    if (w & SSL_ST_CONNECT) str = "SSL_connect";
+    else if (w & SSL_ST_ACCEPT) str = "SSL_accept";
+
+    if (where & SSL_CB_LOOP) {
+        fprintf(stderr, "[TLS] %s: %s\n", str, SSL_state_string_long(ssl));
+    } else if (where & SSL_CB_ALERT) {
+        const char *dir = (where & SSL_CB_READ) ? "read" : "write";
+        fprintf(stderr, "[TLS] ALERT %s: %s: %s\n",
+                dir,
+                SSL_alert_type_string_long(ret),
+                SSL_alert_desc_string_long(ret));
+    } else if (where & SSL_CB_EXIT) {
+        if (ret == 0) {
+            fprintf(stderr, "[TLS] %s: failed (ret=0)\n", str);
+            /* Print OpenSSL error queue */
+            unsigned long err;
+            while ((err = ERR_get_error()) != 0) {
+                char err_buf[256];
+                ERR_error_string_n(err, err_buf, sizeof(err_buf));
+                fprintf(stderr, "[TLS] OpenSSL error: %s\n", err_buf);
+            }
+        } else if (ret < 0) {
+            fprintf(stderr, "[TLS] %s: error (ret=%d)\n", str, ret);
+            int ssl_err = SSL_get_error(ssl, ret);
+            fprintf(stderr, "[TLS] SSL_get_error: %d", ssl_err);
+            switch (ssl_err) {
+                case SSL_ERROR_WANT_READ: fprintf(stderr, " (WANT_READ)\n"); break;
+                case SSL_ERROR_WANT_WRITE: fprintf(stderr, " (WANT_WRITE)\n"); break;
+                case SSL_ERROR_SYSCALL: fprintf(stderr, " (SYSCALL)\n"); break;
+                case SSL_ERROR_SSL: fprintf(stderr, " (SSL)\n"); break;
+                default: fprintf(stderr, "\n"); break;
+            }
+        }
+    }
+}
+
+static SSL_CTX* create_ssl_context(const char *cert_path, const char *key_path) {
+    SSL_CTX *ctx;
+
+    ctx = SSL_CTX_new(TLS_server_method());
+    if (!ctx) {
+        fprintf(stderr, "[QUIC] Failed to create SSL context\n");
+        return NULL;
+    }
+
+    /* Set TLS 1.3 only */
+    SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
+    SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION);
+
+    /* Load certificate */
+    if (SSL_CTX_use_certificate_chain_file(ctx, cert_path) != 1) {
+        fprintf(stderr, "[QUIC] Failed to load certificate: %s\n", cert_path);
+        SSL_CTX_free(ctx);
+        return NULL;
+    }
+
+    /* Load private key */
+    if (SSL_CTX_use_PrivateKey_file(ctx, key_path, SSL_FILETYPE_PEM) != 1) {
+        fprintf(stderr, "[QUIC] Failed to load private key: %s\n", key_path);
+        SSL_CTX_free(ctx);
+        return NULL;
+    }
+
+    /* Verify private key */
+    if (SSL_CTX_check_private_key(ctx) != 1) {
+        fprintf(stderr, "[QUIC] Private key does not match certificate\n");
+        SSL_CTX_free(ctx);
+        return NULL;
+    }
+
+    /* Set ALPN for HTTP/3 - use internal callback */
+    SSL_CTX_set_alpn_select_cb(ctx, quic_alpn_select_callback, NULL);
+
+    /* Enable early data (0-RTT) */
+    SSL_CTX_set_max_early_data(ctx, 0xffffffff);
+
+    /* Set info callback for TLS state/alert debugging */
+    SSL_CTX_set_info_callback(ctx, quic_ssl_info_cb);
+
+    return ctx;
+}
+
+/* ============================================
+ * ngtcp2 Callbacks
+ * ============================================ */
+
+/* Forward declarations */
+int quic_http3_init(quic_connection_t *conn);  /* Defined in quic_connection.c */
+
+static quic_connection_t* quic_connection_create(quic_server_t *server,
+                                                  const struct sockaddr *remote_addr,
+                                                  socklen_t remote_addrlen,
+                                                  const ngtcp2_cid *dcid,
+                                                  const ngtcp2_cid *scid,
+                                                  const ngtcp2_pkt_hd *hd,
+                                                  const ngtcp2_cid *odcid);
+
+/* Callback: Generate random data */
+static void rand_cb(uint8_t *dest, size_t destlen,
+                    const ngtcp2_rand_ctx *rand_ctx) {
+    (void)rand_ctx;
+    quic_random_bytes(dest, destlen);
+}
+
+/* Callback: Get new connection ID */
+static int get_new_connection_id_cb(ngtcp2_conn *conn, ngtcp2_cid *cid,
+                                    uint8_t *token, size_t cidlen,
+                                    void *user_data) {
+    (void)conn;
+    (void)user_data;
+
+    if (quic_generate_cid(cid, cidlen) != 0) {
+        return NGTCP2_ERR_CALLBACK_FAILURE;
+    }
+
+    /* Generate stateless reset token */
+    if (quic_random_bytes(token, NGTCP2_STATELESS_RESET_TOKENLEN) != 0) {
+        return NGTCP2_ERR_CALLBACK_FAILURE;
+    }
+
+    return 0;
+}
+
+/* Callback: Remove connection ID */
+static int remove_connection_id_cb(ngtcp2_conn *conn, const ngtcp2_cid *cid,
+                                   void *user_data) {
+    (void)conn;
+    (void)cid;
+    (void)user_data;
+    return 0;
+}
+
+/* Callback: Stream opened (client-initiated) */
+static int stream_open_cb(ngtcp2_conn *conn, int64_t stream_id,
+                          void *user_data) {
+    quic_connection_t *qconn = (quic_connection_t *)user_data;
+    (void)conn;
+
+    printf("[QUIC] Stream opened: %lld\n", (long long)stream_id);
+
+    /* Create stream object */
+    quic_stream_t *stream = quic_stream_create(qconn);
+    if (!stream) {
+        return NGTCP2_ERR_CALLBACK_FAILURE;
+    }
+    stream->stream_id = stream_id;
+    stream->state = QUIC_STREAM_STATE_OPEN;
+
+    return 0;
+}
+
+/* Callback: Stream closed */
+static int stream_close_cb(ngtcp2_conn *conn, uint32_t flags,
+                           int64_t stream_id, uint64_t app_error_code,
+                           void *user_data, void *stream_user_data) {
+    (void)conn;
+    (void)flags;
+    (void)app_error_code;
+    (void)stream_user_data;
+
+    quic_connection_t *qconn = (quic_connection_t *)user_data;
+    quic_stream_t *stream = quic_connection_find_stream(qconn, stream_id);
+
+    if (stream) {
+        stream->state = QUIC_STREAM_STATE_CLOSED;
+        printf("[QUIC] Stream closed: %lld\n", (long long)stream_id);
+    }
+
+    return 0;
+}
+
+/* Callback: Receive stream data */
+static int recv_stream_data_cb(ngtcp2_conn *conn, uint32_t flags,
+                               int64_t stream_id, uint64_t offset,
+                               const uint8_t *data, size_t datalen,
+                               void *user_data, void *stream_user_data) {
+    (void)conn;
+    (void)flags;
+    (void)offset;
+    (void)stream_user_data;
+
+    quic_connection_t *qconn = (quic_connection_t *)user_data;
+    quic_stream_t *stream = quic_connection_find_stream(qconn, stream_id);
+
+    if (!stream) {
+        /* Create new stream */
+        stream = quic_stream_create(qconn);
+        if (!stream) {
+            return NGTCP2_ERR_CALLBACK_FAILURE;
+        }
+        stream->stream_id = stream_id;
+        stream->state = QUIC_STREAM_STATE_OPEN;
+    }
+
+    /* Store data in receive buffer */
+    if (datalen > 0) {
+        size_t new_len = stream->recv_buf_len + datalen;
+        if (new_len > stream->recv_buf_size) {
+            /* Grow buffer */
+            size_t new_size = stream->recv_buf_size * 2;
+            while (new_size < new_len) new_size *= 2;
+
+            /* Limit maximum buffer size to prevent memory exhaustion */
+            #define QUIC_MAX_RECV_BUFFER_SIZE (16 * 1024 * 1024)  /* 16MB max */
+            if (new_size > QUIC_MAX_RECV_BUFFER_SIZE) {
+                fprintf(stderr, "[QUIC] Receive buffer size exceeded maximum (%zu)\n", new_size);
+                return NGTCP2_ERR_CALLBACK_FAILURE;
+            }
+
+            uint8_t *new_buf = realloc(stream->recv_buf, new_size);
+            if (!new_buf) {
+                fprintf(stderr, "[QUIC] Failed to allocate receive buffer (%zu bytes)\n", new_size);
+                /* Free original buffer to prevent leak, reset stream buffer state */
+                free(stream->recv_buf);
+                stream->recv_buf = NULL;
+                stream->recv_buf_size = 0;
+                stream->recv_buf_len = 0;
+                return NGTCP2_ERR_CALLBACK_FAILURE;
+            }
+            stream->recv_buf = new_buf;
+            stream->recv_buf_size = new_size;
+        }
+        memcpy(stream->recv_buf + stream->recv_buf_len, data, datalen);
+        stream->recv_buf_len += datalen;
+    }
+
+    /* Always pass stream data to HTTP/3 layer (not just on FIN!) */
+    if (qconn->http3_conn) {
+        nghttp3_ssize nconsumed = nghttp3_conn_read_stream(
+            qconn->http3_conn, stream_id, data, datalen,
+            (flags & NGTCP2_STREAM_DATA_FLAG_FIN) != 0);
+
+        if (nconsumed < 0) {
+            fprintf(stderr, "[QUIC] HTTP/3 read error on stream %lld: %s\n",
+                    (long long)stream_id, nghttp3_strerror((int)nconsumed));
+            /* Some errors are recoverable (e.g., unknown uni stream type) */
+            if (nconsumed != NGHTTP3_ERR_STREAM_NOT_FOUND) {
+                return NGTCP2_ERR_CALLBACK_FAILURE;
+            }
+        } else if (nconsumed > 0) {
+            /* Extend flow control credits for consumed data */
+            ngtcp2_conn_extend_max_stream_offset(qconn->conn, stream_id,
+                                                  (uint64_t)nconsumed);
+            ngtcp2_conn_extend_max_offset(qconn->conn, (uint64_t)nconsumed);
+        }
+    }
+
+    /* Update stream state on FIN */
+    if (flags & NGTCP2_STREAM_DATA_FLAG_FIN) {
+        stream->state = QUIC_STREAM_STATE_HALF_CLOSED_REMOTE;
+    }
+
+    return 0;
+}
+
+/* Callback: Acked stream data offset */
+static int acked_stream_data_offset_cb(ngtcp2_conn *conn, int64_t stream_id,
+                                       uint64_t offset, uint64_t datalen,
+                                       void *user_data, void *stream_user_data) {
+    (void)conn;
+    (void)stream_id;
+    (void)offset;
+    (void)datalen;
+    (void)user_data;
+    (void)stream_user_data;
+    return 0;
+}
+
+/* Callback: Extend max stream data */
+static int extend_max_stream_data_cb(ngtcp2_conn *conn, int64_t stream_id,
+                                     uint64_t max_data, void *user_data,
+                                     void *stream_user_data) {
+    (void)conn;
+    (void)stream_id;
+    (void)max_data;
+    (void)user_data;
+    (void)stream_user_data;
+    return 0;
+}
+
+/* Callback: Handshake completed */
+static int handshake_completed_cb(ngtcp2_conn *conn, void *user_data) {
+    quic_connection_t *qconn = (quic_connection_t *)user_data;
+
+    qconn->state = QUIC_CONN_STATE_ESTABLISHED;
+    qconn->handshake_completed = quic_timestamp();
+
+    printf("[QUIC] ★★★ Handshake completed! (conn=%p, ngtcp2_conn=%p) ★★★\n",
+           (void*)qconn, (void*)conn);
+
+    /* Initialize HTTP/3 connection after handshake */
+    if (quic_http3_init(qconn) < 0) {
+        fprintf(stderr, "[QUIC] Failed to initialize HTTP/3 after handshake\n");
+        return NGTCP2_ERR_CALLBACK_FAILURE;
+    }
+
+    printf("[QUIC] HTTP/3 initialized, SETTINGS frame queued for transmission\n");
+
+    return 0;
+}
+
+/* Debug wrapper for recv_client_initial */
+static int recv_client_initial_wrapper(ngtcp2_conn *conn,
+                                        const ngtcp2_cid *dcid,
+                                        void *user_data) {
+    fprintf(stderr, "[QUIC-CB] recv_client_initial called (dcid_len=%zu)\n",
+            dcid->datalen);
+    int rv = ngtcp2_crypto_recv_client_initial_cb(conn, dcid, user_data);
+    fprintf(stderr, "[QUIC-CB] recv_client_initial returned %d\n", rv);
+    return rv;
+}
+
+/* Debug wrapper for recv_crypto_data */
+static int recv_crypto_data_wrapper(ngtcp2_conn *conn,
+                                     ngtcp2_encryption_level encryption_level,
+                                     uint64_t offset,
+                                     const uint8_t *data,
+                                     size_t datalen,
+                                     void *user_data) {
+    const char *level_str = "unknown";
+    switch (encryption_level) {
+        case NGTCP2_ENCRYPTION_LEVEL_INITIAL: level_str = "Initial"; break;
+        case NGTCP2_ENCRYPTION_LEVEL_HANDSHAKE: level_str = "Handshake"; break;
+        case NGTCP2_ENCRYPTION_LEVEL_1RTT: level_str = "1-RTT"; break;
+        case NGTCP2_ENCRYPTION_LEVEL_0RTT: level_str = "0-RTT"; break;
+    }
+    fprintf(stderr, "[QUIC-CB] recv_crypto_data: level=%s, offset=%lu, datalen=%zu\n",
+            level_str, (unsigned long)offset, datalen);
+    int rv = ngtcp2_crypto_recv_crypto_data_cb(conn, encryption_level, offset,
+                                                data, datalen, user_data);
+    fprintf(stderr, "[QUIC-CB] recv_crypto_data returned %d\n", rv);
+
+    /* Log TLS errors if crypto processing failed */
+    if (rv != 0) {
+        quic_connection_t *qconn = (quic_connection_t *)user_data;
+        if (qconn && qconn->ssl) {
+            int ssl_err = SSL_get_error(qconn->ssl, 0);
+            fprintf(stderr, "[QUIC-CB] SSL_get_error after crypto failure: %d", ssl_err);
+            switch (ssl_err) {
+                case SSL_ERROR_WANT_READ: fprintf(stderr, " (WANT_READ)\n"); break;
+                case SSL_ERROR_WANT_WRITE: fprintf(stderr, " (WANT_WRITE)\n"); break;
+                case SSL_ERROR_SYSCALL: fprintf(stderr, " (SYSCALL)\n"); break;
+                case SSL_ERROR_SSL: fprintf(stderr, " (SSL)\n"); break;
+                default: fprintf(stderr, "\n"); break;
+            }
+
+            unsigned long err;
+            while ((err = ERR_get_error()) != 0) {
+                char err_buf[256];
+                ERR_error_string_n(err, err_buf, sizeof(err_buf));
+                fprintf(stderr, "[QUIC-CB] OpenSSL error: %s\n", err_buf);
+            }
+        }
+    }
+
+    return rv;
+}
+
+/* Initialize ngtcp2 callbacks */
+static void init_ngtcp2_callbacks(ngtcp2_callbacks *callbacks) {
+    memset(callbacks, 0, sizeof(*callbacks));
+
+    callbacks->rand = rand_cb;
+    callbacks->get_new_connection_id = get_new_connection_id_cb;
+    callbacks->remove_connection_id = remove_connection_id_cb;
+    callbacks->stream_open = stream_open_cb;
+    callbacks->stream_close = stream_close_cb;
+    callbacks->recv_stream_data = recv_stream_data_cb;
+    callbacks->acked_stream_data_offset = acked_stream_data_offset_cb;
+    callbacks->extend_max_stream_data = extend_max_stream_data_cb;
+    callbacks->handshake_completed = handshake_completed_cb;
+
+    /* Crypto callbacks from ngtcp2_crypto_ossl (with debug wrappers) */
+    callbacks->recv_client_initial = recv_client_initial_wrapper;
+    callbacks->recv_crypto_data = recv_crypto_data_wrapper;
+    callbacks->encrypt = ngtcp2_crypto_encrypt_cb;
+    callbacks->decrypt = ngtcp2_crypto_decrypt_cb;
+    callbacks->hp_mask = ngtcp2_crypto_hp_mask_cb;
+    callbacks->recv_retry = ngtcp2_crypto_recv_retry_cb;
+    callbacks->update_key = ngtcp2_crypto_update_key_cb;
+    callbacks->delete_crypto_aead_ctx = ngtcp2_crypto_delete_crypto_aead_ctx_cb;
+    callbacks->delete_crypto_cipher_ctx = ngtcp2_crypto_delete_crypto_cipher_ctx_cb;
+    callbacks->get_path_challenge_data = ngtcp2_crypto_get_path_challenge_data_cb;
+    callbacks->version_negotiation = ngtcp2_crypto_version_negotiation_cb;
+}
+
+/* ============================================
+ * Stream Management
+ * ============================================ */
+
+quic_stream_t* quic_stream_create(quic_connection_t *conn) {
+    quic_stream_t *stream = calloc(1, sizeof(quic_stream_t));
+    if (!stream) {
+        return NULL;
+    }
+
+    stream->conn = conn;
+    stream->state = QUIC_STREAM_STATE_IDLE;
+
+    /* Allocate buffers */
+    stream->recv_buf_size = QUIC_STREAM_BUFFER_SIZE;
+    stream->recv_buf = malloc(stream->recv_buf_size);
+    if (!stream->recv_buf) {
+        free(stream);
+        return NULL;
+    }
+
+    stream->send_buf_size = QUIC_STREAM_BUFFER_SIZE;
+    stream->send_buf = malloc(stream->send_buf_size);
+    if (!stream->send_buf) {
+        free(stream->recv_buf);
+        free(stream);
+        return NULL;
+    }
+
+    /* Add to connection's stream list */
+    stream->next = conn->streams;
+    conn->streams = stream;
+
+    return stream;
+}
+
+quic_stream_t* quic_connection_find_stream(quic_connection_t *conn,
+                                           int64_t stream_id) {
+    quic_stream_t *stream = conn->streams;
+    while (stream) {
+        if (stream->stream_id == stream_id) {
+            return stream;
+        }
+        stream = stream->next;
+    }
+    return NULL;
+}
+
+ssize_t quic_stream_send(quic_stream_t *stream, const uint8_t *data,
+                         size_t len, bool fin) {
+    if (!stream || !data) {
+        return -1;
+    }
+
+    /* Ensure buffer has space */
+    size_t available = stream->send_buf_size - stream->send_buf_len;
+    if (len > available) {
+        /* Resize buffer */
+        size_t new_size = stream->send_buf_size * 2;
+        while (new_size < stream->send_buf_len + len) {
+            new_size *= 2;
+        }
+
+        /* Limit maximum buffer size to prevent memory exhaustion */
+        #define QUIC_MAX_SEND_BUFFER_SIZE (16 * 1024 * 1024)  /* 16MB max */
+        if (new_size > QUIC_MAX_SEND_BUFFER_SIZE) {
+            fprintf(stderr, "[QUIC] Send buffer size exceeded maximum (%zu)\n", new_size);
+            return -1;
+        }
+
+        uint8_t *new_buf = realloc(stream->send_buf, new_size);
+        if (!new_buf) {
+            fprintf(stderr, "[QUIC] Failed to allocate send buffer (%zu bytes)\n", new_size);
+            /* Free original buffer to prevent leak, reset stream buffer state */
+            free(stream->send_buf);
+            stream->send_buf = NULL;
+            stream->send_buf_size = 0;
+            stream->send_buf_len = 0;
+            return -1;
+        }
+        stream->send_buf = new_buf;
+        stream->send_buf_size = new_size;
+    }
+
+    /* Copy data to buffer */
+    memcpy(stream->send_buf + stream->send_buf_len, data, len);
+    stream->send_buf_len += len;
+
+    if (fin) {
+        stream->state = QUIC_STREAM_STATE_HALF_CLOSED_LOCAL;
+    }
+
+    return (ssize_t)len;
+}
+
+void quic_stream_close(quic_stream_t *stream) {
+    if (!stream) {
+        return;
+    }
+    stream->state = QUIC_STREAM_STATE_CLOSED;
+}
+
+static void quic_stream_destroy(quic_stream_t *stream) {
+    if (!stream) {
+        return;
+    }
+    free(stream->recv_buf);
+    free(stream->send_buf);
+    free(stream);
+}
+
+/* ============================================
+ * Connection Management
+ * ============================================ */
+
+/* ngtcp2 debug logging callback */
+static void quic_ngtcp2_log_printf(void *user_data, const char *fmt, ...) {
+    (void)user_data;
+    va_list ap;
+    va_start(ap, fmt);
+    fprintf(stderr, "[NGTCP2] ");
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+}
+
+static quic_connection_t* quic_connection_create(quic_server_t *server,
+                                                  const struct sockaddr *remote_addr,
+                                                  socklen_t remote_addrlen,
+                                                  const ngtcp2_cid *dcid,
+                                                  const ngtcp2_cid *scid,
+                                                  const ngtcp2_pkt_hd *hd,
+                                                  const ngtcp2_cid *odcid) {
+    quic_connection_t *conn = calloc(1, sizeof(quic_connection_t));
+    if (!conn) {
+        return NULL;
+    }
+
+    conn->magic = QUIC_CONN_MAGIC;
+    conn->server = server;
+    conn->state = QUIC_CONN_STATE_IDLE;
+    conn->socket = server->socket;
+
+    /* Copy addresses */
+    memcpy(&conn->remote_addr, remote_addr, remote_addrlen);
+    conn->remote_addrlen = remote_addrlen;
+    memcpy(&conn->local_addr, &server->local_addr, server->local_addrlen);
+    conn->local_addrlen = server->local_addrlen;
+
+    /* Copy connection IDs */
+    ngtcp2_cid_init(&conn->dcid, dcid->data, dcid->datalen);
+    ngtcp2_cid_init(&conn->scid, scid->data, scid->datalen);
+    const ngtcp2_cid *orig = odcid ? odcid : dcid;
+    ngtcp2_cid_init(&conn->ocid, orig->data, orig->datalen);
+
+    /* Create SSL connection */
+    conn->ssl_ctx = server->ssl_ctx;
+    conn->ssl = SSL_new(server->ssl_ctx);
+    if (!conn->ssl) {
+        fprintf(stderr, "[QUIC] Failed to create SSL object\n");
+        free(conn);
+        return NULL;
+    }
+
+    SSL_set_accept_state(conn->ssl);
+    conn->crypto_conn_ref.get_conn = quic_get_conn;
+    conn->crypto_conn_ref.user_data = conn;
+    SSL_set_app_data(conn->ssl, &conn->crypto_conn_ref);
+
+    /* Create QUIC/OpenSSL crypto context */
+    if (ngtcp2_crypto_ossl_ctx_new(&conn->crypto_ctx, conn->ssl) != 0) {
+        fprintf(stderr, "[QUIC] Failed to create ngtcp2 OpenSSL crypto context\n");
+        SSL_free(conn->ssl);
+        free(conn);
+        return NULL;
+    }
+
+    /* Configure SSL for QUIC using ngtcp2 crypto helper */
+    if (ngtcp2_crypto_ossl_configure_server_session(conn->ssl) != 0) {
+        fprintf(stderr, "[QUIC] Failed to configure server SSL session\n");
+        ngtcp2_crypto_ossl_ctx_del(conn->crypto_ctx);
+        SSL_free(conn->ssl);
+        free(conn);
+        return NULL;
+    }
+
+    /* Initialize ngtcp2 callbacks */
+    ngtcp2_callbacks callbacks;
+    init_ngtcp2_callbacks(&callbacks);
+
+    /* Initialize ngtcp2 settings */
+    ngtcp2_settings settings;
+    ngtcp2_settings_default(&settings);
+    settings.initial_ts = quic_timestamp();
+    settings.log_printf = quic_ngtcp2_log_printf;  /* Enable debug logging */
+    settings.max_tx_udp_payload_size = QUIC_MAX_PKTLEN;
+    if (hd) {
+        settings.token = hd->token;
+        settings.tokenlen = hd->tokenlen;
+        settings.token_type =
+            hd->tokenlen > 0 ? NGTCP2_TOKEN_TYPE_RETRY : NGTCP2_TOKEN_TYPE_UNKNOWN;
+    }
+
+    /* Initialize transport parameters */
+    ngtcp2_transport_params params;
+    ngtcp2_transport_params_default(&params);
+    params.initial_max_streams_bidi = 100;
+    params.initial_max_streams_uni = 100;
+    params.initial_max_data = 10 * 1024 * 1024;  /* 10MB */
+    params.initial_max_stream_data_bidi_local = 1024 * 1024;  /* 1MB */
+    params.initial_max_stream_data_bidi_remote = 1024 * 1024;
+    params.initial_max_stream_data_uni = 1024 * 1024;
+    params.max_idle_timeout = 30 * NGTCP2_SECONDS;
+
+    /* Generate stateless reset token */
+    if (quic_random_bytes(params.stateless_reset_token,
+                          sizeof(params.stateless_reset_token)) != 0) {
+        fprintf(stderr, "[QUIC] Failed to generate stateless reset token\n");
+        SSL_free(conn->ssl);
+        free(conn);
+        return NULL;
+    }
+    params.stateless_reset_token_present = 1;
+
+    /* Set original DCID (required for server) */
+    params.original_dcid = conn->ocid;
+    params.original_dcid_present = 1;
+    if (hd && hd->tokenlen > 0) {
+        /* Connection after Retry - use server's SCID (from Retry packet) */
+        params.retry_scid = conn->scid;
+        params.retry_scid_present = 1;
+    }
+
+    /* Set up ngtcp2 path */
+    ngtcp2_path path;
+    path.local.addr = (struct sockaddr *)&conn->local_addr;
+    path.local.addrlen = conn->local_addrlen;
+    path.remote.addr = (struct sockaddr *)&conn->remote_addr;
+    path.remote.addrlen = conn->remote_addrlen;
+
+    /* Create ngtcp2 server connection */
+    int rv = ngtcp2_conn_server_new(
+        &conn->conn,
+        dcid,
+        scid,
+        &path,
+        hd ? hd->version : NGTCP2_PROTO_VER_V1,
+        &callbacks,
+        &settings,
+        &params,
+        NULL,  /* mem allocator */
+        conn   /* user_data */
+    );
+
+    if (rv != 0) {
+        fprintf(stderr, "[QUIC] ngtcp2_conn_server_new failed: %s\n",
+                ngtcp2_strerror(rv));
+        ngtcp2_crypto_ossl_ctx_del(conn->crypto_ctx);
+        SSL_free(conn->ssl);
+        free(conn);
+        return NULL;
+    }
+    printf("[QUIC] ngtcp2 connection object ready (%p)\n", (void *)conn->conn);
+
+    /* For OpenSSL backend, native handle must be ngtcp2_crypto_ossl_ctx */
+    ngtcp2_conn_set_tls_native_handle(conn->conn, conn->crypto_ctx);
+    void *native = ngtcp2_conn_get_tls_native_handle(conn->conn);
+    printf("[QUIC] TLS native handle set (ssl=%p, native=%p, crypto_ctx=%p)\n",
+           (void *)conn->ssl, native, (void *)conn->crypto_ctx);
+
+    conn->last_activity = quic_timestamp();
+    conn->migration_enabled = server->config.enable_migration;
+    conn->state = QUIC_CONN_STATE_HANDSHAKE;
+
+    printf("[QUIC] Connection created, starting handshake...\n");
+
+    return conn;
+}
+
+void quic_connection_close(quic_connection_t *conn, uint64_t error_code) {
+    if (!conn) {
+        return;
+    }
+
+    if (conn->state == QUIC_CONN_STATE_CLOSED ||
+        conn->state == QUIC_CONN_STATE_CLOSING) {
+        return;
+    }
+
+    conn->state = QUIC_CONN_STATE_CLOSING;
+
+    /* Send CONNECTION_CLOSE frame */
+    if (conn->conn) {
+        uint8_t buf[QUIC_MAX_PKTLEN];
+        ngtcp2_ccerr ccerr;
+
+        /* Set application error code */
+        ngtcp2_ccerr_set_application_error(&ccerr, error_code, NULL, 0);
+
+        /* Write connection close packet */
+        ngtcp2_ssize nwrite = ngtcp2_conn_write_connection_close(
+            conn->conn, NULL, NULL, buf, sizeof(buf), &ccerr, quic_timestamp());
+
+        if (nwrite > 0) {
+            /* Send the close packet */
+            sendto(conn->socket, (const char *)buf, (int)nwrite, 0,
+                   (struct sockaddr *)&conn->remote_addr, conn->remote_addrlen);
+        }
+    }
+}
+
+static void quic_connection_destroy(quic_connection_t *conn) {
+    if (!conn) {
+        return;
+    }
+
+    /* Destroy all streams */
+    quic_stream_t *stream = conn->streams;
+    while (stream) {
+        quic_stream_t *next = stream->next;
+        quic_stream_destroy(stream);
+        stream = next;
+    }
+
+    /* Cleanup HTTP/3 */
+    if (conn->http3_conn) {
+        nghttp3_conn_del(conn->http3_conn);
+    }
+
+    /* Cleanup QUIC connection */
+    if (conn->conn) {
+        ngtcp2_conn_del(conn->conn);
+    }
+
+    /* Cleanup SSL */
+    if (conn->crypto_ctx) {
+        ngtcp2_crypto_ossl_ctx_del(conn->crypto_ctx);
+        conn->crypto_ctx = NULL;
+    }
+    if (conn->ssl) {
+        SSL_set_app_data(conn->ssl, NULL);
+        SSL_free(conn->ssl);
+    }
+
+    /* Free session ticket */
+    free(conn->session_ticket);
+
+    conn->magic = 0;
+    free(conn);
+}
+
+quic_conn_state_t quic_connection_get_state(quic_connection_t *conn) {
+    return conn ? conn->state : QUIC_CONN_STATE_CLOSED;
+}
+
+const char* quic_connection_get_remote_addr(quic_connection_t *conn,
+                                            char *buf, size_t buf_len) {
+    if (!conn || !buf || buf_len == 0) {
+        return NULL;
+    }
+
+    struct sockaddr_in *addr4;
+    struct sockaddr_in6 *addr6;
+
+    switch (conn->remote_addr.ss_family) {
+        case AF_INET:
+            addr4 = (struct sockaddr_in *)&conn->remote_addr;
+            inet_ntop(AF_INET, &addr4->sin_addr, buf, (socklen_t)buf_len);
+            break;
+        case AF_INET6:
+            addr6 = (struct sockaddr_in6 *)&conn->remote_addr;
+            inet_ntop(AF_INET6, &addr6->sin6_addr, buf, (socklen_t)buf_len);
+            break;
+        default:
+            return NULL;
+    }
+
+    return buf;
+}
+
+quic_connection_t* quic_server_find_connection(quic_server_t *server,
+                                                const ngtcp2_cid *dcid) {
+    if (!server || !dcid) {
+        return NULL;
+    }
+
+    /* Lock mutex for thread-safe access */
+    platform_mutex_lock(&server->connections_mutex);
+    quic_connection_t *conn = server->connections;
+    quic_connection_t *found = NULL;
+    while (conn) {
+        if (quic_connection_check(conn, "find_connection") == 0 &&
+            ngtcp2_cid_eq(&conn->scid, dcid)) {
+            found = conn;
+            break;
+        }
+        conn = conn->next;
+    }
+    platform_mutex_unlock(&server->connections_mutex);
+
+    return found;
+}
+
+/* Find connection for short header packets by matching DCID bytes */
+static quic_connection_t* quic_server_find_connection_short(quic_server_t *server,
+                                                            const uint8_t *buf,
+                                                            size_t buflen) {
+    if (!server || !buf || buflen < 2) {
+        return NULL;
+    }
+
+    platform_mutex_lock(&server->connections_mutex);
+    quic_connection_t *conn = server->connections;
+    quic_connection_t *found = NULL;
+    while (conn) {
+        size_t dcidlen = conn->scid.datalen;
+        if (dcidlen > 0 && buflen >= 1 + dcidlen &&
+            memcmp(buf + 1, conn->scid.data, dcidlen) == 0) {
+            if (quic_connection_check(conn, "find_connection_short") == 0) {
+                found = conn;
+                break;
+            }
+        }
+        conn = conn->next;
+    }
+    platform_mutex_unlock(&server->connections_mutex);
+
+    return found;
+}
+
+/* ============================================
+ * HTTP/3 Response Functions
+ * ============================================ */
+
+int quic_http3_send_headers(quic_stream_t *stream, int status,
+                            const char *headers[][2]) {
+    if (!stream || !stream->conn->http3_conn) {
+        return -1;
+    }
+
+    /* Count headers */
+    size_t num_headers = 0;
+    if (headers) {
+        while (headers[num_headers][0] != NULL) {
+            num_headers++;
+        }
+    }
+
+    /* Build nghttp3 headers */
+    nghttp3_nv *nva = calloc(num_headers + 1, sizeof(nghttp3_nv));
+    if (!nva) {
+        return -1;
+    }
+
+    /* :status pseudo-header */
+    char status_str[4];
+    snprintf(status_str, sizeof(status_str), "%d", status);
+    nva[0].name = (uint8_t *)":status";
+    nva[0].namelen = 7;
+    nva[0].value = (uint8_t *)status_str;
+    nva[0].valuelen = strlen(status_str);
+
+    /* Copy additional headers */
+    for (size_t i = 0; i < num_headers; i++) {
+        nva[i + 1].name = (uint8_t *)headers[i][0];
+        nva[i + 1].namelen = strlen(headers[i][0]);
+        nva[i + 1].value = (uint8_t *)headers[i][1];
+        nva[i + 1].valuelen = strlen(headers[i][1]);
+    }
+
+    int rv = nghttp3_conn_submit_response(stream->conn->http3_conn,
+                                          stream->stream_id,
+                                          nva, num_headers + 1, NULL);
+    free(nva);
+
+    return rv < 0 ? -1 : 0;
+}
+
+ssize_t quic_http3_send_body(quic_stream_t *stream, const uint8_t *body,
+                             size_t body_len, bool fin) {
+    return quic_stream_send(stream, body, body_len, fin);
+}
+
+int quic_http3_send_response(quic_stream_t *stream, int status,
+                             const char *content_type,
+                             const uint8_t *body, size_t body_len) {
+    char content_length_str[32];
+    snprintf(content_length_str, sizeof(content_length_str), "%zu", body_len);
+
+    const char *headers[][2] = {
+        {"content-type", content_type},
+        {"content-length", content_length_str},
+        {NULL, NULL}
+    };
+
+    if (quic_http3_send_headers(stream, status, headers) < 0) {
+        return -1;
+    }
+
+    if (body && body_len > 0) {
+        if (quic_http3_send_body(stream, body, body_len, true) < 0) {
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
+int quic_http3_send_error(quic_stream_t *stream, int status,
+                          const char *message) {
+    char body[256];
+    int body_len = snprintf(body, sizeof(body),
+                            "{\"error\":\"%s\",\"status\":%d}",
+                            message, status);
+
+    return quic_http3_send_response(stream, status, "application/json",
+                                    (uint8_t *)body, body_len);
+}
+
+/* ============================================
+ * Server Lifecycle
+ * ============================================ */
+
+quic_server_t* quic_server_create(const quic_server_config_t *config) {
+    quic_server_t *server = calloc(1, sizeof(quic_server_t));
+    if (!server) {
+        return NULL;
+    }
+
+    /* Copy configuration */
+    memcpy(&server->config, config, sizeof(quic_server_config_t));
+
+    /* Create SSL context */
+    server->ssl_ctx = create_ssl_context(config->cert_path, config->key_path);
+    if (!server->ssl_ctx) {
+        free(server);
+        return NULL;
+    }
+
+    /* Create UDP socket */
+    server->socket = socket(AF_INET6, SOCK_DGRAM, 0);
+    if (server->socket == INVALID_SOCKET_VALUE) {
+        SSL_CTX_free(server->ssl_ctx);
+        free(server);
+        return NULL;
+    }
+
+    /* Allow IPv4 connections on IPv6 socket */
+    int off = 0;
+    setsockopt(server->socket, IPPROTO_IPV6, IPV6_V6ONLY,
+               (const char *)&off, sizeof(off));
+
+    /* Set socket options */
+    int on = 1;
+    setsockopt(server->socket, SOL_SOCKET, SO_REUSEADDR,
+               (const char *)&on, sizeof(on));
+
+    /* Set receive buffer size */
+    int rcvbuf = 2 * 1024 * 1024;  /* 2MB */
+    setsockopt(server->socket, SOL_SOCKET, SO_RCVBUF,
+               (const char *)&rcvbuf, sizeof(rcvbuf));
+
+    /* Bind socket */
+    struct sockaddr_in6 addr = {0};
+    addr.sin6_family = AF_INET6;
+    addr.sin6_port = htons((uint16_t)config->port);
+    addr.sin6_addr = in6addr_any;
+
+    if (bind(server->socket, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        fprintf(stderr, "[QUIC] Failed to bind UDP socket to port %d\n",
+                config->port);
+        platform_socket_close(server->socket);
+        SSL_CTX_free(server->ssl_ctx);
+        free(server);
+        return NULL;
+    }
+
+    /* Store local address */
+    server->local_addrlen = sizeof(server->local_addr);
+    getsockname(server->socket, (struct sockaddr *)&server->local_addr,
+                &server->local_addrlen);
+
+    /* Initialize connections mutex for thread-safe access */
+    if (platform_mutex_init(&server->connections_mutex) != 0) {
+        fprintf(stderr, "[QUIC] Failed to initialize connections mutex\n");
+        platform_socket_close(server->socket);
+        SSL_CTX_free(server->ssl_ctx);
+        free(server);
+        return NULL;
+    }
+
+    printf("[QUIC] Server created on port %d\n", config->port);
+    return server;
+}
+
+int quic_server_start(quic_server_t *server) {
+    if (!server) {
+        return -1;
+    }
+
+    server->running = true;
+    printf("[QUIC] Server started\n");
+    return 0;
+}
+
+void quic_server_stop(quic_server_t *server) {
+    if (!server) {
+        return;
+    }
+
+    server->running = false;
+
+    /* Close all connections (with mutex protection) */
+    platform_mutex_lock(&server->connections_mutex);
+    quic_connection_t *conn = server->connections;
+    while (conn) {
+        quic_connection_t *next = conn->next;
+        quic_connection_close(conn, 0);
+        conn = next;
+    }
+    platform_mutex_unlock(&server->connections_mutex);
+
+    printf("[QUIC] Server stopped\n");
+}
+
+void quic_server_destroy(quic_server_t *server) {
+    if (!server) {
+        return;
+    }
+
+    /* Stop server if running */
+    if (server->running) {
+        quic_server_stop(server);
+    }
+
+    /* Destroy all connections (with mutex protection) */
+    platform_mutex_lock(&server->connections_mutex);
+    quic_connection_t *conn = server->connections;
+    while (conn) {
+        quic_connection_t *next = conn->next;
+        quic_connection_destroy(conn);
+        conn = next;
+    }
+    server->connections = NULL;
+    server->connection_count = 0;
+    platform_mutex_unlock(&server->connections_mutex);
+
+    /* Close socket */
+    if (server->socket != INVALID_SOCKET_VALUE) {
+        platform_socket_close(server->socket);
+    }
+
+    /* Free SSL context */
+    if (server->ssl_ctx) {
+        SSL_CTX_free(server->ssl_ctx);
+    }
+
+    /* Destroy connections mutex */
+    platform_mutex_destroy(&server->connections_mutex);
+
+    free(server);
+    printf("[QUIC] Server destroyed\n");
+}
+
+void quic_server_set_request_handler(quic_server_t *server,
+                                      quic_request_handler_t handler) {
+    if (server) {
+        server->request_handler = handler;
+    }
+}
+
+int quic_server_process_events(quic_server_t *server, int timeout_ms) {
+    if (!server || !server->running) {
+        return -1;
+    }
+
+    uint8_t buf[65536];
+    struct sockaddr_storage remote_addr;
+    socklen_t remote_addrlen = sizeof(remote_addr);
+
+    /* Set up timeout for select */
+    fd_set readfds;
+    FD_ZERO(&readfds);
+    FD_SET(server->socket, &readfds);
+
+    struct timeval tv;
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+
+    int nfds = select((int)server->socket + 1, &readfds, NULL, NULL, &tv);
+    if (nfds < 0) {
+        perror("[QUIC] select error");
+        return -1;
+    }
+
+    if (nfds > 0) {
+        printf("[QUIC] select returned %d, socket readable\n", nfds);
+    }
+
+    if (nfds == 0) {
+        /* Timeout - process connection timeouts and cleanup */
+        ngtcp2_tstamp now = quic_timestamp();
+
+        /* Timeout duration for idle connections (30 seconds) */
+        #define QUIC_IDLE_TIMEOUT_NS (30ULL * NGTCP2_SECONDS)
+
+        platform_mutex_lock(&server->connections_mutex);
+        quic_connection_t *conn = server->connections;
+        while (conn) {
+            quic_connection_t *next = conn->next;
+
+            /* Check for expired/idle connections and clean them up */
+            bool should_remove = false;
+
+            if (conn->state == QUIC_CONN_STATE_CLOSED ||
+                conn->state == QUIC_CONN_STATE_CLOSING) {
+                /* Already closed, remove from list */
+                should_remove = true;
+                printf("[QUIC] Cleaning up closed connection\n");
+            } else if (now - conn->last_activity > QUIC_IDLE_TIMEOUT_NS) {
+                /* Connection idle timeout */
+                printf("[QUIC] Connection idle timeout, closing\n");
+                quic_connection_close(conn, 0);
+                should_remove = true;
+            } else if (conn->conn) {
+                /* Handle ngtcp2 expiry */
+                ngtcp2_tstamp expiry = ngtcp2_conn_get_expiry(conn->conn);
+                if (expiry != UINT64_MAX && expiry <= now) {
+                    int rv = ngtcp2_conn_handle_expiry(conn->conn, now);
+                    if (rv != 0) {
+                        fprintf(stderr, "[QUIC] Handle expiry failed: %s\n",
+                                ngtcp2_strerror(rv));
+                        quic_connection_close(conn, 0);
+                        should_remove = true;
+                    }
+                }
+            }
+
+            if (should_remove) {
+                /* Remove connection from list */
+                if (conn->prev) {
+                    conn->prev->next = conn->next;
+                } else {
+                    server->connections = conn->next;
+                }
+                if (conn->next) {
+                    conn->next->prev = conn->prev;
+                }
+                server->connection_count--;
+                quic_connection_destroy(conn);
+            }
+
+            conn = next;
+        }
+        platform_mutex_unlock(&server->connections_mutex);
+        return 0;
+    }
+
+    /* Receive packet */
+    remote_addrlen = sizeof(remote_addr);
+    ssize_t nread = recvfrom(server->socket, (char *)buf, sizeof(buf), 0,
+                             (struct sockaddr *)&remote_addr, &remote_addrlen);
+    if (nread < 0) {
+        return -1;
+    }
+
+    server->bytes_received += (uint64_t)nread;
+    fprintf(stderr, "[QUIC] Received packet: %zd bytes\n", nread);
+
+    bool is_initial = false;
+    bool hd_parsed = false;
+    ngtcp2_pkt_hd hd;
+    memset(&hd, 0, sizeof(hd));
+    quic_connection_t *conn = NULL;
+
+    bool is_long_header = (buf[0] & 0x80) != 0;
+
+    if (is_long_header) {
+        int rv = ngtcp2_pkt_decode_hd_long(&hd, buf, (size_t)nread);
+        if (rv < 0) {
+            fprintf(stderr, "[QUIC] Failed to decode long header: %s\n",
+                    ngtcp2_strerror(rv));
+            return 0;
+        }
+        hd_parsed = true;
+        is_initial = (hd.type == NGTCP2_PKT_INITIAL);
+        conn = quic_server_find_connection(server, &hd.dcid);
+    } else {
+        conn = quic_server_find_connection_short(server, buf, (size_t)nread);
+    }
+
+    ngtcp2_cid odcid = {0};
+    bool has_odcid = false;
+
+    /* Create new connection only on Initial packets */
+    if (conn && quic_connection_check(conn, "process_events lookup") != 0) {
+        return 0;
+    }
+
+    if (!conn) {
+        if (!hd_parsed || !is_initial) {
+            return 0;  /* Ignore non-initial packet for unknown connection */
+        }
+
+        /* Stateless Retry: 토큰 없으면 Retry 패킷 전송 후 리턴 */
+        if (hd.tokenlen == 0) {
+            printf("[QUIC] No token in Initial, sending Retry packet\n");
+            quic_send_retry(server, &hd,
+                            (const struct sockaddr *)&remote_addr,
+                            remote_addrlen);
+            return 0;  /* connection 생성 안 함 */
+        }
+
+        /* 토큰 있음 → 검증 */
+        int vret = ngtcp2_crypto_verify_retry_token(
+            &odcid, hd.token, hd.tokenlen,
+            g_retry_secret, sizeof(g_retry_secret), hd.version,
+            (const ngtcp2_sockaddr *)&remote_addr, remote_addrlen,
+            &hd.dcid, 10 * NGTCP2_SECONDS, quic_timestamp());
+        if (vret != 0) {
+            fprintf(stderr, "[QUIC] Retry token validation failed\n");
+            return 0;
+        }
+        printf("[QUIC] Retry token validated (len=%zu)\n", (size_t)hd.tokenlen);
+        has_odcid = true;
+
+        /* 토큰 검증 성공 → connection 생성 */
+        ngtcp2_cid scid;
+        /* After Retry, use hd.dcid (which is retry_scid) as server SCID */
+        ngtcp2_cid_init(&scid, hd.dcid.data, hd.dcid.datalen);
+
+        conn = quic_connection_create(server,
+                                      (struct sockaddr *)&remote_addr,
+                                      remote_addrlen,
+                                      &hd.scid, &scid, &hd,  /* hd.scid = 클라이언트 SCID */
+                                      has_odcid ? &odcid : &hd.dcid);
+        if (!conn) {
+            return -1;
+        }
+
+        /* Add to connection list (with mutex protection) */
+        platform_mutex_lock(&server->connections_mutex);
+        conn->next = server->connections;
+        if (server->connections) {
+            server->connections->prev = conn;
+        }
+        server->connections = conn;
+        server->connection_count++;
+        server->total_connections++;
+        platform_mutex_unlock(&server->connections_mutex);
+
+        printf("[QUIC] New connection from %s\n",
+               quic_connection_get_remote_addr(conn, (char[64]){0}, 64));
+    }
+
+    /* Update activity timestamp */
+    conn->last_activity = quic_timestamp();
+
+    /* Set up ngtcp2 packet info */
+    ngtcp2_pkt_info pi;
+    memset(&pi, 0, sizeof(pi));
+
+    /* Set up path info */
+    ngtcp2_path path;
+    path.local.addr = (struct sockaddr *)&conn->local_addr;
+    path.local.addrlen = conn->local_addrlen;
+    path.remote.addr = (struct sockaddr *)&remote_addr;
+    path.remote.addrlen = remote_addrlen;
+
+    void *appdata = SSL_get_app_data(conn->ssl);
+    if (!appdata) {
+        fprintf(stderr, "[QUIC] Warning: SSL app data is NULL before read_pkt\n");
+    } else {
+        ngtcp2_crypto_conn_ref *ref = (ngtcp2_crypto_conn_ref *)appdata;
+        fprintf(stderr, "[QUIC] App data set (ref=%p, get_conn=%p, user_data=%p)\n",
+                ref, ref ? (void *)ref->get_conn : NULL, ref ? ref->user_data : NULL);
+    }
+
+    void *native_handle = ngtcp2_conn_get_tls_native_handle(conn->conn);
+    fprintf(stderr, "[QUIC] TLS native handle before read: %p (expected ctx=%p ssl=%p)\n",
+            native_handle, (void *)conn->crypto_ctx, (void *)conn->ssl);
+
+    /* Feed packet to ngtcp2 */
+    int rv = ngtcp2_conn_read_pkt(conn->conn, &path, &pi, buf, (size_t)nread,
+                                  quic_timestamp());
+    if (rv != 0) {
+        fprintf(stderr, "[QUIC] ngtcp2_conn_read_pkt error: %d (%s)\n",
+                rv, ngtcp2_strerror(rv));
+
+        if (rv == NGTCP2_ERR_DRAINING || rv == NGTCP2_ERR_CLOSING) {
+            /* CONNECTION_CLOSE 에러 코드 캡처 및 로깅 */
+            const ngtcp2_ccerr *ccerr = ngtcp2_conn_get_ccerr(conn->conn);
+            if (ccerr) {
+                const char *error_type = "UNKNOWN";
+                switch (ccerr->type) {
+                    case NGTCP2_CCERR_TYPE_TRANSPORT:
+                        error_type = "TRANSPORT";
+                        break;
+                    case NGTCP2_CCERR_TYPE_APPLICATION:
+                        error_type = "APPLICATION";
+                        break;
+                    case NGTCP2_CCERR_TYPE_VERSION_NEGOTIATION:
+                        error_type = "VERSION_NEGOTIATION";
+                        break;
+                    case NGTCP2_CCERR_TYPE_IDLE_CLOSE:
+                        error_type = "IDLE_CLOSE";
+                        break;
+                }
+
+                fprintf(stderr, "[QUIC] CONNECTION_CLOSE received:\n");
+                fprintf(stderr, "  - Type: %s\n", error_type);
+                fprintf(stderr, "  - Error code: 0x%llx (%llu)\n",
+                        (unsigned long long)ccerr->error_code,
+                        (unsigned long long)ccerr->error_code);
+
+                if (ccerr->type == NGTCP2_CCERR_TYPE_TRANSPORT) {
+                    fprintf(stderr, "  - Transport error: %s\n",
+                            ngtcp2_strerror((int)ccerr->error_code));
+                }
+
+                if (ccerr->reasonlen > 0 && ccerr->reason) {
+                    fprintf(stderr, "  - Reason: %.*s\n",
+                            (int)ccerr->reasonlen, (const char *)ccerr->reason);
+                }
+
+                if (ccerr->frame_type != 0) {
+                    fprintf(stderr, "  - Frame type: 0x%llx\n",
+                            (unsigned long long)ccerr->frame_type);
+                }
+            }
+
+            /* 연결 단위 종료 - 이 연결만 정리하고 서버는 계속 실행 */
+            fprintf(stderr, "[QUIC] Connection entering %s state, cleaning up\n",
+                    rv == NGTCP2_ERR_DRAINING ? "draining" : "closing");
+            quic_connection_close(conn, 0);
+            platform_mutex_lock(&server->connections_mutex);
+            if (conn->prev) {
+                conn->prev->next = conn->next;
+            } else {
+                server->connections = conn->next;
+            }
+            if (conn->next) {
+                conn->next->prev = conn->prev;
+            }
+            server->connection_count--;
+            platform_mutex_unlock(&server->connections_mutex);
+            quic_connection_destroy(conn);
+            return 0;  /* 서버 루프 계속 */
+        } else if (rv == NGTCP2_ERR_RETRY) {
+            /* 이 지점에 도달하면 안 됨 (위에서 토큰 검증 후 connection 생성) */
+            fprintf(stderr, "[QUIC] Unexpected ERR_RETRY after token validation\n");
+            quic_connection_close(conn, 0);
+            platform_mutex_lock(&server->connections_mutex);
+            if (conn->prev) {
+                conn->prev->next = conn->next;
+            } else {
+                server->connections = conn->next;
+            }
+            if (conn->next) {
+                conn->next->prev = conn->prev;
+            }
+            server->connection_count--;
+            platform_mutex_unlock(&server->connections_mutex);
+            quic_connection_destroy(conn);
+            return 0;
+        }
+        /* 기타 에러는 경고만 출력하고 계속 진행 */
+        fprintf(stderr, "[QUIC] Warning: unhandled error %d, continuing\n", rv);
+        return 0;
+    }
+
+    /* Log handshake state for debugging */
+    int hs_completed = ngtcp2_conn_get_handshake_completed(conn->conn);
+    fprintf(stderr, "[QUIC] After read_pkt: hs_completed=%d\n", hs_completed);
+
+    /* Write and send any pending packets */
+    uint8_t out_buf[QUIC_MAX_PKTLEN];
+    ngtcp2_path_storage ps;
+    ngtcp2_path_storage_zero(&ps);
+
+    /* Maximum iterations to prevent infinite loop */
+    #define QUIC_MAX_WRITE_ITERATIONS 1000
+    #define QUIC_WRITE_MORE_WARNING_THRESHOLD 100
+    int write_iterations = 0;
+
+    while (write_iterations < QUIC_MAX_WRITE_ITERATIONS) {
+        write_iterations++;
+
+        ngtcp2_vec datav;
+        int64_t stream_id = -1;
+        int fin = 0;
+        uint32_t write_flags = NGTCP2_WRITE_STREAM_FLAG_NONE;
+
+        /* Check if there's stream data to send */
+        quic_stream_t *stream = conn->streams;
+        if (stream && stream->send_buf_len > 0) {
+            datav.base = stream->send_buf;
+            datav.len = stream->send_buf_len;
+            stream_id = stream->stream_id;
+            fin = (stream->state == QUIC_STREAM_STATE_HALF_CLOSED_LOCAL) ? 1 : 0;
+            if (fin) {
+                write_flags = NGTCP2_WRITE_STREAM_FLAG_FIN;
+            }
+        } else {
+            datav.base = NULL;
+            datav.len = 0;
+        }
+
+        ngtcp2_ssize nwrite;
+        if (stream_id >= 0) {
+            nwrite = ngtcp2_conn_writev_stream(
+                conn->conn, &ps.path, NULL, out_buf, sizeof(out_buf),
+                NULL, write_flags, stream_id,
+                &datav, datav.len > 0 ? 1 : 0, quic_timestamp());
+        } else {
+            nwrite = ngtcp2_conn_write_pkt(
+                conn->conn, &ps.path, NULL, out_buf, sizeof(out_buf),
+                quic_timestamp());
+        }
+
+        if (nwrite < 0) {
+            if (nwrite == NGTCP2_ERR_WRITE_MORE) {
+                /* Warn if too many WRITE_MORE iterations */
+                if (write_iterations >= QUIC_WRITE_MORE_WARNING_THRESHOLD) {
+                    fprintf(stderr, "[QUIC] Warning: %d WRITE_MORE iterations, may indicate issue\n",
+                            write_iterations);
+                    if (write_iterations >= QUIC_MAX_WRITE_ITERATIONS - 1) {
+                        fprintf(stderr, "[QUIC] Error: Max write iterations reached, breaking loop\n");
+                        break;
+                    }
+                }
+                continue;
+            }
+            fprintf(stderr, "[QUIC] ngtcp2_conn_write error: %s\n",
+                    ngtcp2_strerror((int)nwrite));
+            break;
+        }
+
+        if (nwrite == 0) {
+            break;  /* No more data to send */
+        }
+
+        /* Send the packet */
+        ssize_t sent = sendto(conn->socket, (const char *)out_buf, (int)nwrite, 0,
+                              path.remote.addr, path.remote.addrlen);
+        if (sent < 0) {
+            fprintf(stderr, "[QUIC] sendto error: %d\n", errno);
+            break;
+        }
+        /* Log packet type for debugging */
+        const char *pkt_type = "Unknown";
+        if (nwrite > 0) {
+            uint8_t first_byte = out_buf[0];
+            if (first_byte & 0x80) {  /* Long header */
+                uint8_t type = (first_byte & 0x30) >> 4;
+                switch (type) {
+                    case 0: pkt_type = "Initial"; break;
+                    case 1: pkt_type = "0-RTT"; break;
+                    case 2: pkt_type = "Handshake"; break;
+                    case 3: pkt_type = "Retry"; break;
+                }
+            } else {
+                pkt_type = "Short(1-RTT)";
+            }
+        }
+        fprintf(stderr, "[QUIC] Sent %zd bytes [%s] to client (stream_id=%ld)\n",
+                sent, pkt_type, (long)stream_id);
+
+        server->bytes_sent += (uint64_t)sent;
+
+        /* Clear sent stream data */
+        if (stream_id >= 0 && stream) {
+            stream->send_buf_len = 0;
+        }
+    }
+
+    /* Log if we hit the iteration limit */
+    if (write_iterations >= QUIC_MAX_WRITE_ITERATIONS) {
+        fprintf(stderr, "[QUIC] Error: Write loop hit max iterations (%d)\n",
+                QUIC_MAX_WRITE_ITERATIONS);
+    }
+
+    return 1;
+}
+
+#endif /* ENABLE_QUIC */

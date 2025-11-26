@@ -75,6 +75,16 @@ typedef struct server_config_s {
     char ffmpeg_path[256];
     char ffprobe_path[256];
     int thumbnail_time_offset;
+#ifdef ENABLE_QUIC
+    // QUIC/HTTP3 설정
+    int quic_enabled;
+    int quic_port;
+    char quic_cert_path[256];
+    char quic_key_path[256];
+    int quic_enable_0rtt;
+    int quic_cc_algo;           // 0: cubic, 1: bbr
+    int quic_enable_migration;
+#endif
 } server_config_t;
 
 extern server_config_t g_config;

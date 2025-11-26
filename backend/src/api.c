@@ -479,6 +479,20 @@ int send_json_response(socket_t client_socket, int status_code, const char *json
 
     add_cors_headers(headers, sizeof(headers));
     add_security_headers(headers, sizeof(headers));
+#ifdef ENABLE_QUIC
+    // Alt-Svc 헤더 추가 (QUIC/HTTP3 지원 광고)
+    if (g_config.quic_enabled && g_config.quic_port > 0) {
+        char alt_svc[128];
+        snprintf(alt_svc, sizeof(alt_svc),
+                 "Alt-Svc: h3=\":%d\"; ma=86400\r\n",
+                 g_config.quic_port);
+        size_t current_len = strlen(headers);
+        size_t alt_svc_len = strlen(alt_svc);
+        if (current_len + alt_svc_len < sizeof(headers)) {
+            strcat(headers, alt_svc);
+        }
+    }
+#endif
     strcat(headers, "\r\n");
 
     platform_socket_send(client_socket, headers, (int)strlen(headers), 0);
