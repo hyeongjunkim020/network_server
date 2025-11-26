@@ -280,17 +280,50 @@ static int base64_decode(const char *input, unsigned char *output, size_t *outpu
 
     size_t input_len = strlen(input);
     size_t padding = 0;
-    if (input_len > 0 && input[input_len - 1] == '=') padding++;
-    if (input_len > 1 && input[input_len - 2] == '=') padding++;
 
-    *output_len = (input_len * 3) / 4 - padding;
+    // 명시적 패딩 문자('=') 확인
+    if (input_len > 0 && input[input_len - 1] == '=') {
+        padding++;
+        if (input_len > 1 && input[input_len - 2] == '=') {
+            padding++;
+        }
+    }
+    // 패딩이 제거된 base64의 경우 입력 길이로 패딩 수 추론
+    else {
+        size_t remainder = input_len % 4;
+        if (remainder == 1) {
+            // 유효하지 않은 base64 (1문자 남는 경우는 불가능)
+            return -1;
+        } else if (remainder == 2) {
+            // 원래 2개 패딩이 있었음 (1바이트 데이터)
+            padding = 2;
+        } else if (remainder == 3) {
+            // 원래 1개 패딩이 있었음 (2바이트 데이터)
+            padding = 1;
+        }
+        // remainder == 0이면 패딩 없음
+    }
+
+    // 패딩을 고려한 출력 길이 계산
+    // 4문자 base64 → 3바이트, 패딩 1개 → 2바이트, 패딩 2개 → 1바이트
+    size_t padded_len = input_len + padding;  // 패딩이 있었을 때의 길이
+    *output_len = (padded_len * 3) / 4 - padding;
     size_t j = 0;
 
     for (size_t i = 0; i < input_len; i += 4) {
         uint32_t value = 0;
+        int chars_in_block = 0;
+
         for (int k = 0; k < 4 && i + k < input_len; k++) {
             if (input[i + k] == '=') break;
             value = (value << 6) | decode_table[(unsigned char)input[i + k]];
+            chars_in_block++;
+        }
+
+        // 마지막 불완전한 블록 처리 (패딩이 제거된 경우)
+        if (chars_in_block < 4 && i + 4 >= input_len) {
+            // 남은 비트를 왼쪽으로 시프트하여 정렬
+            value <<= (4 - chars_in_block) * 6;
         }
 
         if (j < *output_len) output[j++] = (value >> 16) & 0xFF;

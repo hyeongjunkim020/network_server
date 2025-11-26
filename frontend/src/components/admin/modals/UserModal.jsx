@@ -8,7 +8,6 @@ const UserModal = ({ user, onClose, onSave }) => {
   const [formData, setFormData] = useState({
     username: user?.username || '',
     password: '',
-    email: user?.email || '',
     is_admin: user?.is_admin || false
   });
 
@@ -39,10 +38,6 @@ const UserModal = ({ user, onClose, onSave }) => {
       newErrors.password = '비밀번호는 필수입니다.';
     } else if (formData.password && formData.password.length < 6) {
       newErrors.password = '비밀번호는 최소 6자 이상이어야 합니다.';
-    }
-
-    if (formData.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email)) {
-      newErrors.email = '유효한 이메일 주소를 입력해주세요.';
     }
 
     setErrors(newErrors);
@@ -109,24 +104,6 @@ const UserModal = ({ user, onClose, onSave }) => {
               />
               {errors.password && (
                 <p className="mt-1 text-sm text-red-400">{errors.password}</p>
-              )}
-            </div>
-
-            {/* 이메일 */}
-            <div>
-              <label className="block text-sm font-medium text-gray-300 mb-2">
-                이메일
-              </label>
-              <input
-                type="email"
-                name="email"
-                value={formData.email}
-                onChange={handleChange}
-                className="w-full px-3 py-2 bg-gray-700 text-white rounded-md border border-gray-600 focus:border-red-600 focus:outline-none"
-                placeholder="email@example.com"
-              />
-              {errors.email && (
-                <p className="mt-1 text-sm text-red-400">{errors.email}</p>
               )}
             </div>
 

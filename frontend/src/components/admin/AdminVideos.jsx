@@ -81,7 +81,7 @@ const AdminVideos = () => {
       const data = await adminAPI.scanVideos();
 
       if (data.success) {
-        setSuccessMessage(`폴더 스캔 완료: ${data.new_videos || 0}개의 새 영상이 추가되었습니다.`);
+        setSuccessMessage(`폴더 스캔 완료: ${data.videos_added || 0}개의 새 영상이 추가되었습니다.`);
         fetchVideos(); // 목록 새로고침
       } else {
         setError(data.message || '폴더 스캔에 실패했습니다.');

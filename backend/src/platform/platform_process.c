@@ -15,9 +15,13 @@
 #define MAX_OUTPUT_SIZE (1024 * 1024) // 1MB
 
 int platform_execute_command(const char **argv, char *output, size_t output_size) {
-    if (!argv || !argv[0] || !output || output_size == 0) return -1;
+    if (!argv || !argv[0]) return -1;
 
-    output[0] = '\0';
+    // output이 NULL이면 출력 무시 모드로 동작
+    int capture_output = (output != NULL && output_size > 0);
+    if (capture_output) {
+        output[0] = '\0';
+    }
 
 #ifdef _WIN32
     // Windows: CreateProcess 사용
@@ -98,26 +102,33 @@ int platform_execute_command(const char **argv, char *output, size_t output_size
 
 #else
     // POSIX: fork + exec 사용
-    int pipefd[2];
-    if (pipe(pipefd) == -1) {
-        return -1;
+    int pipefd[2] = {-1, -1};
+
+    // 출력 캡처가 필요한 경우에만 파이프 생성
+    if (capture_output) {
+        if (pipe(pipefd) == -1) {
+            return -1;
+        }
     }
 
     pid_t pid = fork();
     if (pid == -1) {
-        close(pipefd[0]);
-        close(pipefd[1]);
+        if (capture_output) {
+            close(pipefd[0]);
+            close(pipefd[1]);
+        }
         return -1;
     }
 
     if (pid == 0) {
         // 자식 프로세스
-        close(pipefd[0]); // 읽기 끝 닫기
-
-        // stdout, stderr를 파이프로 리다이렉트
-        dup2(pipefd[1], STDOUT_FILENO);
-        dup2(pipefd[1], STDERR_FILENO);
-        close(pipefd[1]);
+        if (capture_output) {
+            close(pipefd[0]); // 읽기 끝 닫기
+            // stdout, stderr를 파이프로 리다이렉트
+            dup2(pipefd[1], STDOUT_FILENO);
+            dup2(pipefd[1], STDERR_FILENO);
+            close(pipefd[1]);
+        }
 
         // 프로그램 실행
         execvp(argv[0], (char *const *)argv);
@@ -127,19 +138,21 @@ int platform_execute_command(const char **argv, char *output, size_t output_size
     }
 
     // 부모 프로세스
-    close(pipefd[1]); // 쓰기 끝 닫기
+    if (capture_output) {
+        close(pipefd[1]); // 쓰기 끝 닫기
 
-    // 출력 읽기
-    ssize_t bytesRead;
-    size_t totalRead = 0;
-    while (totalRead < output_size - 1) {
-        bytesRead = read(pipefd[0], output + totalRead, output_size - 1 - totalRead);
-        if (bytesRead <= 0) break;
-        totalRead += bytesRead;
+        // 출력 읽기
+        ssize_t bytesRead;
+        size_t totalRead = 0;
+        while (totalRead < output_size - 1) {
+            bytesRead = read(pipefd[0], output + totalRead, output_size - 1 - totalRead);
+            if (bytesRead <= 0) break;
+            totalRead += bytesRead;
+        }
+        output[totalRead] = '\0';
+
+        close(pipefd[0]);
     }
-    output[totalRead] = '\0';
-
-    close(pipefd[0]);
 
     // 자식 프로세스 종료 대기
     int status;

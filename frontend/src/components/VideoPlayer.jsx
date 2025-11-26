@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useCallback } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { videoAPI, watchHistoryAPI } from '../services/api';
-import { logout } from '../services/auth';
 import CONFIG from '../config';
 import ContinueWatchingModal from './ContinueWatchingModal';
 
@@ -17,6 +16,88 @@ const formatTime = (seconds = 0) => {
     return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   }
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+};
+
+// SVG Icons
+const Icons = {
+  // 뒤로가기 화살표
+  Back: () => (
+    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M19 12H5M12 19l-7-7 7-7"/>
+    </svg>
+  ),
+  // 재생 아이콘
+  Play: ({ size = 24 }) => (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor">
+      <path d="M8 5v14l11-7z"/>
+    </svg>
+  ),
+  // 일시정지 아이콘
+  Pause: ({ size = 24 }) => (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor">
+      <rect x="6" y="4" width="4" height="16" rx="1"/>
+      <rect x="14" y="4" width="4" height="16" rx="1"/>
+    </svg>
+  ),
+  // 10초 뒤로 (원형 화살표 + 중앙에 10)
+  Rewind10: () => (
+    <svg width="48" height="48" viewBox="0 0 48 48" fill="none">
+      {/* 원형 화살표 */}
+      <path
+        d="M24 8V4l-6 6 6 6v-4a12 12 0 1 1-12 12"
+        stroke="currentColor"
+        strokeWidth="3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        fill="none"
+      />
+      {/* 중앙 텍스트 10 */}
+      <text x="24" y="30" fill="currentColor" fontSize="14" fontWeight="bold" textAnchor="middle">10</text>
+    </svg>
+  ),
+  // 10초 앞으로 (원형 화살표 + 중앙에 10)
+  Forward10: () => (
+    <svg width="48" height="48" viewBox="0 0 48 48" fill="none">
+      {/* 원형 화살표 */}
+      <path
+        d="M24 8V4l6 6-6 6v-4a12 12 0 1 0 12 12"
+        stroke="currentColor"
+        strokeWidth="3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        fill="none"
+      />
+      {/* 중앙 텍스트 10 */}
+      <text x="24" y="30" fill="currentColor" fontSize="14" fontWeight="bold" textAnchor="middle">10</text>
+    </svg>
+  ),
+  // 볼륨 아이콘
+  VolumeHigh: () => (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
+      <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>
+    </svg>
+  ),
+  VolumeMuted: () => (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
+      <path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/>
+    </svg>
+  ),
+  VolumeLow: () => (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
+      <path d="M7 9v6h4l5 5V4l-5 5H7z"/>
+    </svg>
+  ),
+  // 전체화면 (대각선 화살표)
+  Fullscreen: () => (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>
+    </svg>
+  ),
+  FullscreenExit: () => (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/>
+    </svg>
+  )
 };
 
 const VideoPlayer = () => {
@@ -39,12 +120,16 @@ const VideoPlayer = () => {
   const [isPlaying, setIsPlaying] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [volume, setVolume] = useState(1);
+  const [previousVolume, setPreviousVolume] = useState(1);
   const [hoverState, setHoverState] = useState(null);
   const [previewImage, setPreviewImage] = useState('');
   const [savedPosition, setSavedPosition] = useState(0);
   const [error, setError] = useState('');
   const [showContinueModal, setShowContinueModal] = useState(false);
   const [userChoice, setUserChoice] = useState(null);
+  const [showCenterIcon, setShowCenterIcon] = useState(null); // 'play' | 'pause' | null
+  const [volumeHovered, setVolumeHovered] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   const sourceUrl = video ? `${CONFIG.API_BASE_URL}/${video.file_path}` : '';
 
@@ -106,19 +191,15 @@ const VideoPlayer = () => {
       const hasSavedPosition = savedPosition > 5 && savedPosition < (videoEl.duration || Infinity) * 0.9;
 
       if (hasSavedPosition && userChoice === null) {
-        // 저장된 시청 위치가 있으면 모달 표시
         setShowContinueModal(true);
         setControlsVisible(true);
       } else if (userChoice === 'continue') {
-        // 이어보기 선택
         videoEl.currentTime = savedPosition;
         videoEl.play().catch(() => setControlsVisible(true));
       } else if (userChoice === 'start-over') {
-        // 처음부터 보기 선택
         videoEl.currentTime = 0;
         videoEl.play().catch(() => setControlsVisible(true));
       } else if (!hasSavedPosition) {
-        // 저장된 위치가 없으면 바로 재생
         videoEl.play().catch(() => setControlsVisible(true));
       }
     };
@@ -174,25 +255,99 @@ const VideoPlayer = () => {
     previewVideoRef.current.load();
   }, [video, sourceUrl]);
 
+  // 전체화면 상태 감지
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      setIsFullscreen(!!document.fullscreenElement);
+    };
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
+  }, []);
+
   const handleMouseActivity = () => {
     setControlsVisible(true);
     clearTimeout(hideControlsRef.current);
     hideControlsRef.current = setTimeout(() => setControlsVisible(false), HIDE_DELAY);
   };
 
-  const togglePlay = () => {
+  // 중앙 아이콘 표시 함수
+  const showCenterIconAnimation = useCallback((type) => {
+    setShowCenterIcon(type);
+    setTimeout(() => setShowCenterIcon(null), 500);
+  }, []);
+
+  const togglePlay = useCallback(() => {
     if (!videoRef.current) return;
     if (videoRef.current.paused) {
       videoRef.current.play();
+      showCenterIconAnimation('play');
     } else {
       videoRef.current.pause();
+      showCenterIconAnimation('pause');
     }
-  };
+  }, [showCenterIconAnimation]);
 
-  const skipTime = (seconds) => {
+  const skipTime = useCallback((seconds) => {
     if (!videoRef.current) return;
     const newTime = Math.min(Math.max(videoRef.current.currentTime + seconds, 0), duration || videoRef.current.duration || 0);
     videoRef.current.currentTime = newTime;
+  }, [duration]);
+
+  // 키보드 이벤트 핸들러
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      // 모달이 열려있을 때는 키보드 이벤트 무시
+      if (showContinueModal) return;
+
+      switch (e.key) {
+        case 'ArrowLeft':
+          e.preventDefault();
+          skipTime(-10);
+          showCenterIconAnimation('rewind');
+          break;
+        case 'ArrowRight':
+          e.preventDefault();
+          skipTime(10);
+          showCenterIconAnimation('forward');
+          break;
+        case ' ':
+        case 'k':
+          e.preventDefault();
+          togglePlay();
+          break;
+        case 'm':
+          e.preventDefault();
+          if (volume > 0) {
+            setPreviousVolume(volume);
+            setVolume(0);
+          } else {
+            setVolume(previousVolume || 1);
+          }
+          break;
+        case 'f':
+          e.preventDefault();
+          toggleFullscreen();
+          break;
+        case 'Escape':
+          if (!document.fullscreenElement) {
+            navigate('/videos');
+          }
+          break;
+        default:
+          break;
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [skipTime, togglePlay, showContinueModal, volume, previousVolume, navigate]);
+
+  // 영상 클릭으로 재생/일시정지
+  const handleVideoClick = (e) => {
+    // 컨트롤 영역 클릭이 아닌 경우에만 토글
+    if (e.target === videoRef.current || e.target.classList.contains('video-click-area')) {
+      togglePlay();
+    }
   };
 
   const handleProgressClick = (event) => {
@@ -248,6 +403,15 @@ const VideoPlayer = () => {
     setVolume(Number(event.target.value));
   };
 
+  const toggleMute = () => {
+    if (volume > 0) {
+      setPreviousVolume(volume);
+      setVolume(0);
+    } else {
+      setVolume(previousVolume || 1);
+    }
+  };
+
   const toggleFullscreen = () => {
     if (!rootRef.current) return;
     if (!document.fullscreenElement) {
@@ -269,8 +433,14 @@ const VideoPlayer = () => {
 
   const handleModalClose = () => {
     setShowContinueModal(false);
-    // 모달을 닫으면 처음부터 재생
     setUserChoice('start-over');
+  };
+
+  // 볼륨 아이콘 결정
+  const getVolumeIcon = () => {
+    if (volume === 0) return <Icons.VolumeMuted />;
+    if (volume < 0.5) return <Icons.VolumeLow />;
+    return <Icons.VolumeHigh />;
   };
 
   if (loading) {
@@ -298,90 +468,129 @@ const VideoPlayer = () => {
         src={sourceUrl}
         playsInline
         crossOrigin="anonymous"
+        onClick={handleVideoClick}
       />
+
+      {/* 영상 클릭 영역 (컨트롤이 보일 때도 클릭 가능) */}
+      <div
+        className="video-click-area"
+        onClick={handleVideoClick}
+        style={{
+          position: 'absolute',
+          top: '15%',
+          left: '10%',
+          right: '10%',
+          bottom: '25%',
+          zIndex: controlsVisible ? 5 : 0,
+          cursor: 'pointer'
+        }}
+      />
+
+      {/* 재생/일시정지/건너뛰기 아이콘 */}
+      {showCenterIcon && (
+        <div className={`action-icon-container ${showCenterIcon === 'rewind' ? 'left' : showCenterIcon === 'forward' ? 'right' : 'center'}`}>
+          <div className={`action-icon ${showCenterIcon}`}>
+            {showCenterIcon === 'play' && <Icons.Play size={56} />}
+            {showCenterIcon === 'pause' && <Icons.Pause size={56} />}
+            {showCenterIcon === 'rewind' && <Icons.Rewind10 />}
+            {showCenterIcon === 'forward' && <Icons.Forward10 />}
+          </div>
+        </div>
+      )}
 
       <div className={`cinema-overlay ${controlsVisible ? 'visible' : ''}`}>
         <div className="cinema-top">
           <button
-            className="icon-button"
+            className="back-button"
             onClick={() => navigate('/videos')}
             aria-label="뒤로가기"
           >
-            ←
+            <Icons.Back />
           </button>
           <div className="title-overlay">{video.title}</div>
-          <button className="icon-button" onClick={logout}>
-            ⎋
-          </button>
+          <div style={{ width: '48px' }} /> {/* 균형을 위한 빈 공간 */}
         </div>
 
         <div className="cinema-bottom">
-          <div className="progress-area">
+          <div className="progress-wrapper">
             <div
-              className="progress-track"
+              className="progress-area"
               ref={progressRef}
               onClick={handleProgressClick}
               onMouseMove={handleProgressHover}
               onMouseLeave={handleProgressLeave}
             >
-              <div
-                className="progress-fill"
-                style={{ width: `${duration ? (currentTime / duration) * 100 : 0}%` }}
-              />
+              <div className="progress-track">
+                <div
+                  className="progress-fill"
+                  style={{ width: `${duration ? (currentTime / duration) * 100 : 0}%` }}
+                />
+                <div
+                  className="progress-thumb"
+                  style={{ left: `${duration ? (currentTime / duration) * 100 : 0}%` }}
+                />
+                {hoverState && (
+                  <div
+                    className="progress-hover"
+                    style={{ left: `${hoverState.percent * 100}%` }}
+                  />
+                )}
+              </div>
               {hoverState && (
                 <div
-                  className="progress-hover"
+                  className="preview-bubble"
                   style={{ left: `${hoverState.percent * 100}%` }}
-                />
+                >
+                  <div className="preview-thumbnail">
+                    {previewImage ? (
+                      <img src={previewImage} alt="미리보기" />
+                    ) : (
+                      <div className="preview-placeholder">로딩 중...</div>
+                    )}
+                  </div>
+                  <div className="preview-time">{formatTime(hoverState.time)}</div>
+                </div>
               )}
             </div>
-            {hoverState && (
-              <div
-                className="preview-bubble"
-                style={{ left: `${hoverState.percent * 100}%` }}
-              >
-                {previewImage ? (
-                  <img src={previewImage} alt="미리보기" />
-                ) : (
-                  <div className="preview-placeholder">로딩 중...</div>
-                )}
-                <span>{formatTime(hoverState.time)}</span>
-              </div>
-            )}
           </div>
 
           <div className="controls-row">
             <div className="controls-left">
-              <button className="control-button" onClick={togglePlay}>
-                {isPlaying ? '⏸' : '▶'}
+              <button className="control-btn play-btn" onClick={togglePlay} aria-label={isPlaying ? '일시정지' : '재생'}>
+                {isPlaying ? <Icons.Pause size={24} /> : <Icons.Play size={24} />}
               </button>
-              <button className="control-button" onClick={() => skipTime(-10)}>
-                ⏪ 10
-              </button>
-              <button className="control-button" onClick={() => skipTime(10)}>
-                10 ⏩
-              </button>
-              <div className="volume-control">
-                <span role="img" aria-label="음량">
-                  🔊
-                </span>
-                <input
-                  type="range"
-                  min="0"
-                  max="1"
-                  step="0.05"
-                  value={volume}
-                  onChange={handleVolume}
-                />
+
+              <div
+                className={`volume-wrapper ${volumeHovered ? 'expanded' : ''}`}
+                onMouseEnter={() => setVolumeHovered(true)}
+                onMouseLeave={() => setVolumeHovered(false)}
+              >
+                <button className="control-btn volume-btn" onClick={toggleMute} aria-label="볼륨">
+                  {getVolumeIcon()}
+                </button>
+                <div className="volume-slider-container">
+                  <input
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.05"
+                    value={volume}
+                    onChange={handleVolume}
+                    className="volume-slider"
+                    style={{ '--volume-percent': `${volume * 100}%` }}
+                  />
+                </div>
               </div>
-              <span className="time-label">
+
+              {/* 시간 표시: 현재 / 전체 */}
+              <span className="time-display">
                 {formatTime(currentTime)} / {formatTime(duration)}
               </span>
             </div>
 
             <div className="controls-right">
-              <button className="control-button" onClick={toggleFullscreen}>
-                ⤢
+              <button className="control-btn" onClick={toggleFullscreen} aria-label="전체화면">
+                {isFullscreen ? <Icons.FullscreenExit /> : <Icons.Fullscreen />}
               </button>
             </div>
           </div>
