@@ -3,8 +3,11 @@
 
 export const CONFIG = {
   // API Configuration
-  API_BASE_URL: import.meta.env.VITE_API_URL || 'http://localhost:8080',
+  API_BASE_URL: import.meta.env.VITE_API_URL || 'http://localhost:19080',
   API_TIMEOUT: parseInt(import.meta.env.VITE_API_TIMEOUT) || 30000,
+
+  // QUIC/HTTP3 Configuration
+  QUIC_URL: import.meta.env.VITE_QUIC_URL || null,
 
   // Full API endpoint (이미 백엔드가 /api 포함)
   get API_ENDPOINT() {

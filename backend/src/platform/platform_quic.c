@@ -203,7 +203,7 @@ static void quic_ssl_info_cb(const SSL *ssl, int where, int ret) {
     else if (w & SSL_ST_ACCEPT) str = "SSL_accept";
 
     if (where & SSL_CB_LOOP) {
-        fprintf(stderr, "[TLS] %s: %s\n", str, SSL_state_string_long(ssl));
+        /* Handshake OK - skip verbose state logging */
     } else if (where & SSL_CB_ALERT) {
         const char *dir = (where & SSL_CB_READ) ? "read" : "write";
         fprintf(stderr, "[TLS] ALERT %s: %s: %s\n",
@@ -221,15 +221,10 @@ static void quic_ssl_info_cb(const SSL *ssl, int where, int ret) {
                 fprintf(stderr, "[TLS] OpenSSL error: %s\n", err_buf);
             }
         } else if (ret < 0) {
-            fprintf(stderr, "[TLS] %s: error (ret=%d)\n", str, ret);
             int ssl_err = SSL_get_error(ssl, ret);
-            fprintf(stderr, "[TLS] SSL_get_error: %d", ssl_err);
-            switch (ssl_err) {
-                case SSL_ERROR_WANT_READ: fprintf(stderr, " (WANT_READ)\n"); break;
-                case SSL_ERROR_WANT_WRITE: fprintf(stderr, " (WANT_WRITE)\n"); break;
-                case SSL_ERROR_SYSCALL: fprintf(stderr, " (SYSCALL)\n"); break;
-                case SSL_ERROR_SSL: fprintf(stderr, " (SSL)\n"); break;
-                default: fprintf(stderr, "\n"); break;
+            /* WANT_READ/WANT_WRITE are normal in async TLS - only log real errors */
+            if (ssl_err != SSL_ERROR_WANT_READ && ssl_err != SSL_ERROR_WANT_WRITE) {
+                fprintf(stderr, "[TLS] %s: error (ret=%d, ssl_err=%d)\n", str, ret, ssl_err);
             }
         }
     }
@@ -392,6 +387,9 @@ static int recv_stream_data_cb(ngtcp2_conn *conn, uint32_t flags,
         stream->stream_id = stream_id;
         stream->state = QUIC_STREAM_STATE_OPEN;
     }
+    if (qconn->http3_conn) {
+        nghttp3_conn_set_stream_user_data(qconn->http3_conn, stream_id, stream);
+    }
 
     /* Store data in receive buffer */
     if (datalen > 0) {
@@ -504,10 +502,10 @@ static int handshake_completed_cb(ngtcp2_conn *conn, void *user_data) {
 static int recv_client_initial_wrapper(ngtcp2_conn *conn,
                                         const ngtcp2_cid *dcid,
                                         void *user_data) {
-    fprintf(stderr, "[QUIC-CB] recv_client_initial called (dcid_len=%zu)\n",
-            dcid->datalen);
     int rv = ngtcp2_crypto_recv_client_initial_cb(conn, dcid, user_data);
-    fprintf(stderr, "[QUIC-CB] recv_client_initial returned %d\n", rv);
+    if (rv != 0) {
+        fprintf(stderr, "[QUIC-CB] recv_client_initial FAILED: %d\n", rv);
+    }
     return rv;
 }
 
@@ -518,33 +516,22 @@ static int recv_crypto_data_wrapper(ngtcp2_conn *conn,
                                      const uint8_t *data,
                                      size_t datalen,
                                      void *user_data) {
-    const char *level_str = "unknown";
-    switch (encryption_level) {
-        case NGTCP2_ENCRYPTION_LEVEL_INITIAL: level_str = "Initial"; break;
-        case NGTCP2_ENCRYPTION_LEVEL_HANDSHAKE: level_str = "Handshake"; break;
-        case NGTCP2_ENCRYPTION_LEVEL_1RTT: level_str = "1-RTT"; break;
-        case NGTCP2_ENCRYPTION_LEVEL_0RTT: level_str = "0-RTT"; break;
-    }
-    fprintf(stderr, "[QUIC-CB] recv_crypto_data: level=%s, offset=%lu, datalen=%zu\n",
-            level_str, (unsigned long)offset, datalen);
     int rv = ngtcp2_crypto_recv_crypto_data_cb(conn, encryption_level, offset,
                                                 data, datalen, user_data);
-    fprintf(stderr, "[QUIC-CB] recv_crypto_data returned %d\n", rv);
-
-    /* Log TLS errors if crypto processing failed */
+    /* Only log on actual failure */
     if (rv != 0) {
+        const char *level_str = "unknown";
+        switch (encryption_level) {
+            case NGTCP2_ENCRYPTION_LEVEL_INITIAL: level_str = "Initial"; break;
+            case NGTCP2_ENCRYPTION_LEVEL_HANDSHAKE: level_str = "Handshake"; break;
+            case NGTCP2_ENCRYPTION_LEVEL_1RTT: level_str = "1-RTT"; break;
+            case NGTCP2_ENCRYPTION_LEVEL_0RTT: level_str = "0-RTT"; break;
+        }
+        fprintf(stderr, "[QUIC-CB] recv_crypto_data FAILED: level=%s, rv=%d\n",
+                level_str, rv);
+
         quic_connection_t *qconn = (quic_connection_t *)user_data;
         if (qconn && qconn->ssl) {
-            int ssl_err = SSL_get_error(qconn->ssl, 0);
-            fprintf(stderr, "[QUIC-CB] SSL_get_error after crypto failure: %d", ssl_err);
-            switch (ssl_err) {
-                case SSL_ERROR_WANT_READ: fprintf(stderr, " (WANT_READ)\n"); break;
-                case SSL_ERROR_WANT_WRITE: fprintf(stderr, " (WANT_WRITE)\n"); break;
-                case SSL_ERROR_SYSCALL: fprintf(stderr, " (SYSCALL)\n"); break;
-                case SSL_ERROR_SSL: fprintf(stderr, " (SSL)\n"); break;
-                default: fprintf(stderr, "\n"); break;
-            }
-
             unsigned long err;
             while ((err = ERR_get_error()) != 0) {
                 char err_buf[256];
@@ -553,7 +540,6 @@ static int recv_crypto_data_wrapper(ngtcp2_conn *conn,
             }
         }
     }
-
     return rv;
 }
 
@@ -613,6 +599,7 @@ quic_stream_t* quic_stream_create(quic_connection_t *conn) {
         free(stream);
         return NULL;
     }
+    stream->response_submitted = false;
 
     /* Add to connection's stream list */
     stream->next = conn->streams;
@@ -635,8 +622,11 @@ quic_stream_t* quic_connection_find_stream(quic_connection_t *conn,
 
 ssize_t quic_stream_send(quic_stream_t *stream, const uint8_t *data,
                          size_t len, bool fin) {
-    if (!stream || !data) {
+    if (!stream) {
         return -1;
+    }
+    if (len == 0 && !fin) {
+        return 0;
     }
 
     /* Ensure buffer has space */
@@ -670,8 +660,10 @@ ssize_t quic_stream_send(quic_stream_t *stream, const uint8_t *data,
     }
 
     /* Copy data to buffer */
-    memcpy(stream->send_buf + stream->send_buf_len, data, len);
-    stream->send_buf_len += len;
+    if (data && len > 0) {
+        memcpy(stream->send_buf + stream->send_buf_len, data, len);
+        stream->send_buf_len += len;
+    }
 
     if (fin) {
         stream->state = QUIC_STREAM_STATE_HALF_CLOSED_LOCAL;
@@ -778,7 +770,7 @@ static quic_connection_t* quic_connection_create(quic_server_t *server,
     ngtcp2_settings settings;
     ngtcp2_settings_default(&settings);
     settings.initial_ts = quic_timestamp();
-    settings.log_printf = quic_ngtcp2_log_printf;  /* Enable debug logging */
+    settings.log_printf = NULL;  /* Disable ngtcp2 verbose logging (handshake OK) */
     settings.max_tx_udp_payload_size = QUIC_MAX_PKTLEN;
     if (hd) {
         settings.token = hd->token;
@@ -1018,10 +1010,59 @@ static quic_connection_t* quic_server_find_connection_short(quic_server_t *serve
  * HTTP/3 Response Functions
  * ============================================ */
 
+/* Data reader for HTTP/3 responses - pulls from stream send buffer */
+static nghttp3_ssize quic_read_data_callback(nghttp3_conn *h3conn, int64_t stream_id,
+                                             nghttp3_vec *vec, size_t veccnt,
+                                             uint32_t *pflags, void *conn_user_data,
+                                             void *stream_user_data) {
+    (void)h3conn;
+    (void)conn_user_data;
+    if (!stream_user_data || veccnt == 0) {
+        return NGHTTP3_ERR_CALLBACK_FAILURE;
+    }
+
+    quic_stream_t *stream = (quic_stream_t *)stream_user_data;
+    size_t available = (stream->send_buf_len > stream->send_offset)
+                       ? (stream->send_buf_len - stream->send_offset)
+                       : 0;
+
+    if (available == 0) {
+        /* No data right now - signal EOF if stream already closed locally */
+        if (pflags && (stream->state == QUIC_STREAM_STATE_HALF_CLOSED_LOCAL ||
+                       stream->state == QUIC_STREAM_STATE_CLOSED)) {
+            *pflags |= NGHTTP3_DATA_FLAG_EOF;
+            return 0;
+        }
+        return NGHTTP3_ERR_WOULDBLOCK;
+    }
+
+    /* Provide one contiguous chunk */
+    vec[0].base = stream->send_buf + stream->send_offset;
+    vec[0].len = available;
+
+    if (pflags &&
+        stream->send_offset + available >= stream->send_buf_len &&
+        (stream->state == QUIC_STREAM_STATE_HALF_CLOSED_LOCAL ||
+         stream->state == QUIC_STREAM_STATE_CLOSED)) {
+        *pflags |= NGHTTP3_DATA_FLAG_EOF;
+    }
+
+    return (nghttp3_ssize)1;
+}
+
+static const nghttp3_data_reader g_quic_data_reader = {
+    .read_data = quic_read_data_callback,
+};
+
 int quic_http3_send_headers(quic_stream_t *stream, int status,
                             const char *headers[][2]) {
     if (!stream || !stream->conn->http3_conn) {
         return -1;
+    }
+
+    /* Avoid duplicate submission */
+    if (stream->response_submitted) {
+        return 0;
     }
 
     /* Count headers */
@@ -1056,15 +1097,41 @@ int quic_http3_send_headers(quic_stream_t *stream, int status,
 
     int rv = nghttp3_conn_submit_response(stream->conn->http3_conn,
                                           stream->stream_id,
-                                          nva, num_headers + 1, NULL);
+                                          nva, num_headers + 1,
+                                          &g_quic_data_reader);
     free(nva);
 
-    return rv < 0 ? -1 : 0;
+    if (rv < 0) {
+        return -1;
+    }
+
+    stream->response_submitted = true;
+    /* Ensure nghttp3 knows this stream has data/FIN to send */
+    nghttp3_conn_resume_stream(stream->conn->http3_conn, stream->stream_id);
+
+    return 0;
 }
 
 ssize_t quic_http3_send_body(quic_stream_t *stream, const uint8_t *body,
                              size_t body_len, bool fin) {
-    return quic_stream_send(stream, body, body_len, fin);
+    if (!stream || !stream->conn || !stream->conn->http3_conn) {
+        return -1;
+    }
+
+    /* Reuse buffer if previous data fully consumed */
+    if (stream->send_offset >= stream->send_buf_len) {
+        stream->send_buf_len = 0;
+        stream->send_offset = 0;
+    }
+
+    ssize_t written = quic_stream_send(stream, body, body_len, fin);
+    if (written < 0) {
+        return written;
+    }
+
+    /* Inform nghttp3 that data is available */
+    nghttp3_conn_resume_stream(stream->conn->http3_conn, stream->stream_id);
+    return written;
 }
 
 int quic_http3_send_response(quic_stream_t *stream, int status,
@@ -1083,10 +1150,8 @@ int quic_http3_send_response(quic_stream_t *stream, int status,
         return -1;
     }
 
-    if (body && body_len > 0) {
-        if (quic_http3_send_body(stream, body, body_len, true) < 0) {
-            return -1;
-        }
+    if (quic_http3_send_body(stream, body, body_len, true) < 0) {
+        return -1;
     }
 
     return 0;
@@ -1280,7 +1345,7 @@ int quic_server_process_events(quic_server_t *server, int timeout_ms) {
     }
 
     if (nfds > 0) {
-        printf("[QUIC] select returned %d, socket readable\n", nfds);
+        /* select returned log disabled (too verbose) */
     }
 
     if (nfds == 0) {
@@ -1351,7 +1416,7 @@ int quic_server_process_events(quic_server_t *server, int timeout_ms) {
     }
 
     server->bytes_received += (uint64_t)nread;
-    fprintf(stderr, "[QUIC] Received packet: %zd bytes\n", nread);
+    /* Packet receive log disabled (too verbose) */
 
     bool is_initial = false;
     bool hd_parsed = false;
@@ -1453,18 +1518,7 @@ int quic_server_process_events(quic_server_t *server, int timeout_ms) {
     path.remote.addr = (struct sockaddr *)&remote_addr;
     path.remote.addrlen = remote_addrlen;
 
-    void *appdata = SSL_get_app_data(conn->ssl);
-    if (!appdata) {
-        fprintf(stderr, "[QUIC] Warning: SSL app data is NULL before read_pkt\n");
-    } else {
-        ngtcp2_crypto_conn_ref *ref = (ngtcp2_crypto_conn_ref *)appdata;
-        fprintf(stderr, "[QUIC] App data set (ref=%p, get_conn=%p, user_data=%p)\n",
-                ref, ref ? (void *)ref->get_conn : NULL, ref ? ref->user_data : NULL);
-    }
-
-    void *native_handle = ngtcp2_conn_get_tls_native_handle(conn->conn);
-    fprintf(stderr, "[QUIC] TLS native handle before read: %p (expected ctx=%p ssl=%p)\n",
-            native_handle, (void *)conn->crypto_ctx, (void *)conn->ssl);
+    /* App data / TLS handle debug logs disabled (handshake OK) */
 
     /* Feed packet to ngtcp2 */
     int rv = ngtcp2_conn_read_pkt(conn->conn, &path, &pi, buf, (size_t)nread,
@@ -1557,7 +1611,7 @@ int quic_server_process_events(quic_server_t *server, int timeout_ms) {
 
     /* Log handshake state for debugging */
     int hs_completed = ngtcp2_conn_get_handshake_completed(conn->conn);
-    fprintf(stderr, "[QUIC] After read_pkt: hs_completed=%d\n", hs_completed);
+    /* After read_pkt log disabled (too verbose) */
 
     /* Write and send any pending packets */
     uint8_t out_buf[QUIC_MAX_PKTLEN];
@@ -1572,32 +1626,39 @@ int quic_server_process_events(quic_server_t *server, int timeout_ms) {
     while (write_iterations < QUIC_MAX_WRITE_ITERATIONS) {
         write_iterations++;
 
-        ngtcp2_vec datav;
         int64_t stream_id = -1;
         int fin = 0;
+        nghttp3_vec h3vec[4];
+        nghttp3_ssize veccnt = 0;
         uint32_t write_flags = NGTCP2_WRITE_STREAM_FLAG_NONE;
 
-        /* Check if there's stream data to send */
-        quic_stream_t *stream = conn->streams;
-        if (stream && stream->send_buf_len > 0) {
-            datav.base = stream->send_buf;
-            datav.len = stream->send_buf_len;
-            stream_id = stream->stream_id;
-            fin = (stream->state == QUIC_STREAM_STATE_HALF_CLOSED_LOCAL) ? 1 : 0;
-            if (fin) {
-                write_flags = NGTCP2_WRITE_STREAM_FLAG_FIN;
+        if (conn->http3_conn) {
+            veccnt = nghttp3_conn_writev_stream(conn->http3_conn,
+                                                &stream_id, &fin,
+                                                h3vec, sizeof(h3vec)/sizeof(h3vec[0]));
+            if (veccnt < 0) {
+                fprintf(stderr, "[QUIC] nghttp3_conn_writev_stream error: %s\n",
+                        nghttp3_strerror((int)veccnt));
+                break;
             }
-        } else {
-            datav.base = NULL;
-            datav.len = 0;
         }
 
         ngtcp2_ssize nwrite;
-        if (stream_id >= 0) {
+        ngtcp2_ssize stream_bytes = 0;
+        if (stream_id >= 0 || fin) {
+            ngtcp2_vec datav[4];
+            size_t datacnt = (size_t)veccnt;
+            for (size_t i = 0; i < datacnt; i++) {
+                datav[i].base = h3vec[i].base;
+                datav[i].len = h3vec[i].len;
+            }
+            if (fin) {
+                write_flags |= NGTCP2_WRITE_STREAM_FLAG_FIN;
+            }
             nwrite = ngtcp2_conn_writev_stream(
                 conn->conn, &ps.path, NULL, out_buf, sizeof(out_buf),
-                NULL, write_flags, stream_id,
-                &datav, datav.len > 0 ? 1 : 0, quic_timestamp());
+                &stream_bytes, write_flags, stream_id,
+                datacnt > 0 ? datav : NULL, datacnt, quic_timestamp());
         } else {
             nwrite = ngtcp2_conn_write_pkt(
                 conn->conn, &ps.path, NULL, out_buf, sizeof(out_buf),
@@ -1617,8 +1678,11 @@ int quic_server_process_events(quic_server_t *server, int timeout_ms) {
                 }
                 continue;
             }
-            fprintf(stderr, "[QUIC] ngtcp2_conn_write error: %s\n",
-                    ngtcp2_strerror((int)nwrite));
+            /* Flow control errors are normal - only log real errors */
+            if (nwrite != NGTCP2_ERR_STREAM_DATA_BLOCKED) {
+                fprintf(stderr, "[QUIC] ngtcp2_conn_write error: %s\n",
+                        ngtcp2_strerror((int)nwrite));
+            }
             break;
         }
 
@@ -1633,30 +1697,25 @@ int quic_server_process_events(quic_server_t *server, int timeout_ms) {
             fprintf(stderr, "[QUIC] sendto error: %d\n", errno);
             break;
         }
-        /* Log packet type for debugging */
-        const char *pkt_type = "Unknown";
-        if (nwrite > 0) {
-            uint8_t first_byte = out_buf[0];
-            if (first_byte & 0x80) {  /* Long header */
-                uint8_t type = (first_byte & 0x30) >> 4;
-                switch (type) {
-                    case 0: pkt_type = "Initial"; break;
-                    case 1: pkt_type = "0-RTT"; break;
-                    case 2: pkt_type = "Handshake"; break;
-                    case 3: pkt_type = "Retry"; break;
-                }
-            } else {
-                pkt_type = "Short(1-RTT)";
-            }
-        }
-        fprintf(stderr, "[QUIC] Sent %zd bytes [%s] to client (stream_id=%ld)\n",
-                sent, pkt_type, (long)stream_id);
-
+        /* Packet send log disabled (too verbose) */
         server->bytes_sent += (uint64_t)sent;
 
-        /* Clear sent stream data */
-        if (stream_id >= 0 && stream) {
-            stream->send_buf_len = 0;
+        if (stream_id >= 0 && conn->http3_conn) {
+            if (stream_bytes > 0) {
+                nghttp3_conn_add_write_offset(conn->http3_conn, stream_id,
+                                              (size_t)stream_bytes);
+                quic_stream_t *s = quic_connection_find_stream(conn, stream_id);
+                if (s) {
+                    s->send_offset += (size_t)stream_bytes;
+                    if (s->send_offset >= s->send_buf_len) {
+                        /* All buffered data consumed; allow reuse */
+                        s->send_offset = 0;
+                        s->send_buf_len = 0;
+                    }
+                }
+            } else if (fin) {
+                nghttp3_conn_add_write_offset(conn->http3_conn, stream_id, 0);
+            }
         }
     }
 

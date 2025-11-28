@@ -130,8 +130,20 @@ const VideoPlayer = () => {
   const [showCenterIcon, setShowCenterIcon] = useState(null); // 'play' | 'pause' | null
   const [volumeHovered, setVolumeHovered] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [useQuic, setUseQuic] = useState(!!CONFIG.QUIC_URL);
 
-  const sourceUrl = video ? `${CONFIG.API_BASE_URL}/${video.file_path}` : '';
+  // QUIC 우선 시도, 실패 시 TCP 폴백
+  const getStreamUrl = () => {
+    if (!video) return '';
+    if (useQuic && CONFIG.QUIC_URL) {
+      // QUIC: /stream/:id 엔드포인트 사용
+      return `${CONFIG.QUIC_URL}/stream/${id}`;
+    }
+    // TCP: 기존 방식 (정적 파일 서빙)
+    return `${CONFIG.API_BASE_URL}/${video.file_path}`;
+  };
+
+  const sourceUrl = getStreamUrl();
 
   useEffect(() => {
     const loadVideo = async () => {
@@ -436,6 +448,17 @@ const VideoPlayer = () => {
     setUserChoice('start-over');
   };
 
+  // QUIC 스트리밍 실패 시 TCP로 폴백
+  const handleVideoError = (e) => {
+    if (useQuic && CONFIG.QUIC_URL) {
+      console.warn('[VideoPlayer] QUIC 스트리밍 실패, TCP로 폴백:', e);
+      setUseQuic(false);
+    } else {
+      console.error('[VideoPlayer] 비디오 로드 실패:', e);
+      setError('비디오를 재생할 수 없습니다.');
+    }
+  };
+
   // 볼륨 아이콘 결정
   const getVolumeIcon = () => {
     if (volume === 0) return <Icons.VolumeMuted />;
@@ -469,6 +492,7 @@ const VideoPlayer = () => {
         playsInline
         crossOrigin="anonymous"
         onClick={handleVideoClick}
+        onError={handleVideoError}
       />
 
       {/* 영상 클릭 영역 (컨트롤이 보일 때도 클릭 가능) */}

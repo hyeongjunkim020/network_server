@@ -34,7 +34,10 @@
       "name": "dev-unix",
       "inherits": "dev",
       "displayName": "Development (Unix)",
-      "description": "Development build for Unix-like systems",
+      "description": "Development build for Unix-like systems with QUIC enabled",
+      "cacheVariables": {
+        "ENABLE_QUIC": "ON"
+      },
       "condition": {
         "type": "notEquals",
         "lhs": "${hostSystemName}",
@@ -45,7 +48,10 @@
       "name": "release-unix",
       "inherits": "release",
       "displayName": "Release (Unix)",
-      "description": "Release build for Unix-like systems",
+      "description": "Release build for Unix-like systems with QUIC enabled",
+      "cacheVariables": {
+        "ENABLE_QUIC": "ON"
+      },
       "condition": {
         "type": "notEquals",
         "lhs": "${hostSystemName}",

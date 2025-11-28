@@ -53,6 +53,10 @@ int http3_on_recv_header(nghttp3_conn *h3conn, int64_t stream_id,
             return NGHTTP3_ERR_CALLBACK_FAILURE;
         }
         stream->stream_id = stream_id;
+        /* Allow data reader callbacks to access stream state */
+        nghttp3_conn_set_stream_user_data(h3conn, stream_id, stream);
+    } else {
+        nghttp3_conn_set_stream_user_data(h3conn, stream_id, stream);
     }
 
     nghttp3_vec name_vec = nghttp3_rcbuf_get_buf(name);
@@ -116,6 +120,7 @@ int http3_on_recv_data(nghttp3_conn *h3conn, int64_t stream_id,
     if (!stream) {
         return 0;
     }
+    nghttp3_conn_set_stream_user_data(h3conn, stream_id, stream);
 
     /* Append to receive buffer */
     if (stream->recv_buf_len + datalen > MAX_REQUEST_BODY) {
@@ -197,7 +202,7 @@ void http3_handle_request(quic_connection_t *conn,
             {NULL, NULL}
         };
         quic_http3_send_headers(stream, 204, headers);
-        quic_stream_send(stream, NULL, 0, true);
+        quic_http3_send_body(stream, NULL, 0, true);
         return;
     }
 
@@ -340,13 +345,15 @@ static void http3_handle_stream_request(quic_connection_t *conn,
     /* Extract video ID from path */
     int video_id = 0;
     if (sscanf(path, "/stream/%d", &video_id) != 1) {
+        fprintf(stderr, "[HTTP/3 STREAM] Invalid video ID in path: %s\n", path);
         quic_http3_send_error(stream, 400, "Invalid video ID");
         return;
     }
-
     /* Get video info from database */
     char result[4096];
-    if (db_get_video_info(video_id, result, sizeof(result)) != 0) {
+    int db_ret = db_get_video_info(video_id, result, sizeof(result));
+    if (db_ret != 0) {
+        fprintf(stderr, "[HTTP/3] Video %d not found\n", video_id);
         quic_http3_send_error(stream, 404, "Video not found");
         return;
     }
@@ -365,8 +372,13 @@ static void http3_handle_stream_request(quic_connection_t *conn,
         return;
     }
 
+    /* Build full file path (server runs from backend/, files are in ../public/) */
+    char full_path[512];
+    snprintf(full_path, sizeof(full_path), "../%s", file_path_json->valuestring);
+    fprintf(stderr, "[HTTP/3] Stream video %d: %s\n", video_id, full_path);
+
     /* Send file (full content for now, Range support can be added) */
-    http3_send_file(stream, file_path_json->valuestring, 0, -1);
+    http3_send_file(stream, full_path, 0, -1);
     cJSON_Delete(json);
 }
 

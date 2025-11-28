@@ -93,6 +93,7 @@ struct quic_stream_s {
     size_t send_buf_size;
     size_t send_buf_len;
     size_t send_offset;
+    bool response_submitted;
 
     /* HTTP/3 request data */
     char method[16];

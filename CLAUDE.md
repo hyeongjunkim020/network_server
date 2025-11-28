@@ -10,6 +10,7 @@ OTT 영상 스트리밍 서버 - 크로스플랫폼 C 백엔드와 React 프론�
 ### Backend (순수 C11)
 - **언어**: C11 (크로스플랫폼)
 - **웹 서버**: 자체 구현 HTTP 서버
+- **QUIC/HTTP3**: ngtcp2 + nghttp3 (선택사항, `-DENABLE_QUIC=ON`)
 - **데이터베이스**: SQLite3 (WAL 모드)
 - **인증**: JWT (OpenSSL HMAC-SHA256)
 - **암호화**: bcrypt (자체 구현, $2b$ 형식)
@@ -34,7 +35,8 @@ OTT 영상 스트리밍 서버 - 크로스플랫폼 C 백엔드와 React 프론�
 
 # 접속 주소
 # 프론트엔드: http://localhost:5173
-# 백엔드 API: http://localhost:8080/api
+# 백엔드 HTTP API: http://localhost:19080/api
+# 백엔드 QUIC: https://localhost:19443 (QUIC 활성화 시)
 ```
 
 ### 개별 실행
@@ -126,6 +128,54 @@ platform/           → 크로스플랫폼 추상화
 - **작업 큐**: 100개 크기, 뮤텍스/조건변수 동기화
 - **세션 정리**: 1시간마다 만료 세션 제거
 
+## 🌐 QUIC/HTTP3 지원 (선택사항)
+
+### QUIC 의존성 설치
+```bash
+# macOS
+brew install libngtcp2 libnghttp3
+
+# Linux
+sudo apt-get install libngtcp2-dev libnghttp3-dev
+```
+
+### QUIC 활성화 빌드
+```bash
+cd backend
+./build.sh dev -DENABLE_QUIC=ON
+./build/dev-unix/ott_server
+```
+
+### QUIC 아키텍처 (`backend/src/quic/`)
+```
+quic_server.c/h      → QUIC 서버 메인 루프, UDP 소켓, 이벤트 처리
+quic_connection.c    → 연결 관리, 상태 머신
+quic_stream.c        → 스트림 생성/관리
+quic_crypto.c/h      → TLS 1.3 핸드셰이크, 암호화
+http3_handler.c/h    → HTTP/3 요청/응답 처리
+```
+
+### 플랫폼 추상화
+- `platform_quic.c/h` - ngtcp2/nghttp3 크로스플랫폼 래퍼
+
+### QUIC 연결 방식
+- **기본**: QUIC(UDP) 우선 연결 시도
+- **폴백**: QUIC 실패 시 자동으로 TCP(HTTP/1.1)로 전환
+- **포트**: HTTP `19080`, QUIC `19443`
+
+### QUIC 설정 (`backend/.env`)
+```env
+QUIC_ENABLED=true
+QUIC_PORT=19443
+QUIC_CERT_PATH=../certs/server.crt
+QUIC_KEY_PATH=../certs/server.key
+QUIC_IDLE_TIMEOUT=30000
+QUIC_MAX_STREAMS=100
+QUIC_ENABLE_0RTT=true
+QUIC_CONGESTION_CONTROL=bbr
+QUIC_ENABLE_MIGRATION=true
+```
+
 ## 📡 API 엔드포인트
 
 ### 인증
@@ -208,7 +258,7 @@ sqlite3 data/ott_streaming.db < backend/scripts/schema.sql
 ### Backend (`backend/.env`)
 ```env
 # 서버 설정
-SERVER_PORT=8080
+SERVER_PORT=19080
 SERVER_HOST=0.0.0.0
 MAX_CLIENTS=100
 BUFFER_SIZE=4096
@@ -248,32 +298,44 @@ THUMBNAIL_TIME_OFFSET=10
 SESSION_TIMEOUT=86400      # 24시간
 SESSION_CLEANUP_INTERVAL=3600  # 1시간
 
+# Rate Limiting
+RATE_LIMIT_WINDOW=900
+RATE_LIMIT_MAX_REQUESTS=100
+
 # 로그
-LOG_FILE=../logs/server.log
 LOG_LEVEL=info
+LOG_FILE=../logs/server.log
+LOG_MAX_SIZE=10485760
+LOG_BACKUP_COUNT=5
 ```
 
 ### Frontend (`frontend/.env`)
 ```env
-VITE_API_URL=http://localhost:8080
+VITE_API_URL=http://localhost:19080
+VITE_QUIC_URL=https://localhost:19443
+VITE_API_TIMEOUT=30000
 VITE_PORT=5173
 VITE_MAX_UPLOAD_SIZE=2147483648
 VITE_ALLOWED_FORMATS=mp4,mkv,avi,mov,webm
+VITE_ITEMS_PER_PAGE=20
+VITE_SAVE_INTERVAL=10000
+VITE_ENABLE_RECOMMENDATIONS=false
+VITE_ENABLE_ADMIN=true
 ```
 
 ### Vite Proxy 설정 (`vite.config.js`)
 ```javascript
 proxy: {
   '/api': {
-    target: 'http://localhost:8080',
+    target: 'http://localhost:19080',
     changeOrigin: true
   },
   '/stream': {
-    target: 'http://localhost:8080',
+    target: 'http://localhost:19080',
     changeOrigin: true
   },
   '/public': {
-    target: 'http://localhost:8080',
+    target: 'http://localhost:19080',
     changeOrigin: true
   }
 }
@@ -388,10 +450,13 @@ tail -f logs/server.log
 
 ### 포트 충돌
 ```bash
-# 8080 포트 사용 중인 프로세스 종료
-lsof -ti:8080 | xargs kill -9
+# 19080 포트 사용 중인 프로세스 종료 (HTTP)
+lsof -ti:19080 | xargs kill -9
 
-# 5173 포트 사용 중인 프로세스 종료
+# 19443 포트 사용 중인 프로세스 종료 (QUIC)
+lsof -ti:19443 | xargs kill -9
+
+# 5173 포트 사용 중인 프로세스 종료 (Frontend)
 lsof -ti:5173 | xargs kill -9
 ```
 
