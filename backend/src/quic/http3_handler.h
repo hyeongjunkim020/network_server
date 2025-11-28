@@ -38,6 +38,8 @@ int http3_on_end_stream(nghttp3_conn *conn, int64_t stream_id,
 int http3_send_json(quic_stream_t *stream, int status, const char *json);
 int http3_send_file(quic_stream_t *stream, const char *path,
                     int64_t offset, int64_t length);
+int http3_send_file_range(quic_stream_t *stream, const char *path,
+                          const char *range_header);
 
 #endif /* ENABLE_QUIC */
 

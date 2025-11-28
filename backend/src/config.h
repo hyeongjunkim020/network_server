@@ -67,6 +67,9 @@
 // HTTP/3 Buffer Sizes (for heap allocation)
 #define HTTP3_VIDEO_LIST_BUFFER 65536
 #define HTTP3_FILE_TRANSFER_BUFFER 65536
+
+// File Streaming Configuration (async chunked transfer)
+#define QUIC_FILE_CHUNK_SIZE (256 * 1024)  /* 256KB chunk for file streaming */
 #endif // ENABLE_QUIC
 
 #endif // CONFIG_H

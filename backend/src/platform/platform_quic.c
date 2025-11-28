@@ -76,6 +76,36 @@ static int quic_connection_check(quic_connection_t *conn, const char *where) {
     return 0;
 }
 
+/* ============================================
+ * GREASE Stream Detection (RFC 9114)
+ * Chrome sends GREASE uni-streams that must be silently discarded
+ * ============================================ */
+
+/* Decode QUIC variable-length integer (RFC 9000 Section 16) */
+static int decode_varint(const uint8_t *data, size_t datalen,
+                         uint64_t *value, size_t *consumed) {
+    if (datalen == 0) return -1;
+
+    uint8_t prefix = data[0] >> 6;
+    size_t len = (size_t)(1 << prefix);  /* 1, 2, 4, or 8 bytes */
+
+    if (datalen < len) return -1;
+
+    *value = data[0] & 0x3f;
+    for (size_t i = 1; i < len; i++) {
+        *value = (*value << 8) | data[i];
+    }
+    *consumed = len;
+    return 0;
+}
+
+/* Check if stream type is GREASE (RFC 9114 Section 7.2.8)
+ * GREASE values follow the formula: 0x1f * N + 0x21 for non-negative N */
+static bool is_grease_stream_type(uint64_t stream_type) {
+    if (stream_type < 0x21) return false;
+    return ((stream_type - 0x21) % 0x1f) == 0;
+}
+
 /* Send Retry packet and token */
 static int quic_send_retry(quic_server_t *server, const ngtcp2_pkt_hd *hd,
                            const struct sockaddr *remote_addr,
@@ -332,9 +362,24 @@ static int stream_open_cb(ngtcp2_conn *conn, int64_t stream_id,
     quic_connection_t *qconn = (quic_connection_t *)user_data;
     (void)conn;
 
-    printf("[QUIC] Stream opened: %lld\n", (long long)stream_id);
+    /* 스트림 타입 분석 (RFC 9000 Section 2.1)
+       - Bit 0: 0=client-initiated, 1=server-initiated
+       - Bit 1: 0=bidirectional, 1=unidirectional */
+    bool is_bidi = !ngtcp2_is_bidi_stream(stream_id) ? false : true;
+    bool is_client = (stream_id & 0x01) == 0;
 
-    /* Create stream object */
+    printf("[QUIC] Stream opened: %lld (%s-%s)\n",
+           (long long)stream_id,
+           is_client ? "client" : "server",
+           is_bidi ? "bidi" : "uni");
+
+    /* 서버에서는 클라이언트 bidi 스트림만 추적 (요청 스트림) */
+    if (!is_bidi) {
+        /* Uni 스트림은 nghttp3가 내부적으로 관리 (control/QPACK) */
+        return 0;
+    }
+
+    /* Bidi 스트림용 quic_stream_t 생성 */
     quic_stream_t *stream = quic_stream_create(qconn);
     if (!stream) {
         return NGTCP2_ERR_CALLBACK_FAILURE;
@@ -371,82 +416,95 @@ static int recv_stream_data_cb(ngtcp2_conn *conn, uint32_t flags,
                                const uint8_t *data, size_t datalen,
                                void *user_data, void *stream_user_data) {
     (void)conn;
-    (void)flags;
-    (void)offset;
     (void)stream_user_data;
 
     quic_connection_t *qconn = (quic_connection_t *)user_data;
-    quic_stream_t *stream = quic_connection_find_stream(qconn, stream_id);
 
-    if (!stream) {
-        /* Create new stream */
-        stream = quic_stream_create(qconn);
-        if (!stream) {
-            return NGTCP2_ERR_CALLBACK_FAILURE;
+    /* ============================================
+     * GREASE Stream Filtering (RFC 9114 Section 6.2)
+     * "If the stream type is a GREASE value, the recipient
+     *  MUST silently discard the stream."
+     * ============================================ */
+
+    /* Check for uni-streams (client-initiated uni = odd, server-initiated = even) */
+    if (!ngtcp2_is_bidi_stream(stream_id)) {
+        quic_stream_t *stream = quic_connection_find_stream(qconn, stream_id);
+
+        /* Check if this stream is already marked as GREASE */
+        if (stream && stream->is_grease_stream) {
+            /* Silently discard subsequent GREASE data, but update flow control */
+            ngtcp2_conn_extend_max_stream_offset(qconn->conn, stream_id, datalen);
+            ngtcp2_conn_extend_max_offset(qconn->conn, datalen);
+            return 0;
         }
-        stream->stream_id = stream_id;
-        stream->state = QUIC_STREAM_STATE_OPEN;
-    }
-    if (qconn->http3_conn) {
-        nghttp3_conn_set_stream_user_data(qconn->http3_conn, stream_id, stream);
-    }
 
-    /* Store data in receive buffer */
-    if (datalen > 0) {
-        size_t new_len = stream->recv_buf_len + datalen;
-        if (new_len > stream->recv_buf_size) {
-            /* Grow buffer */
-            size_t new_size = stream->recv_buf_size * 2;
-            while (new_size < new_len) new_size *= 2;
+        /* First data on uni-stream (offset=0): check stream type */
+        if (offset == 0 && datalen > 0) {
+            uint64_t stream_type;
+            size_t consumed;
 
-            /* Limit maximum buffer size to prevent memory exhaustion */
-            #define QUIC_MAX_RECV_BUFFER_SIZE (16 * 1024 * 1024)  /* 16MB max */
-            if (new_size > QUIC_MAX_RECV_BUFFER_SIZE) {
-                fprintf(stderr, "[QUIC] Receive buffer size exceeded maximum (%zu)\n", new_size);
-                return NGTCP2_ERR_CALLBACK_FAILURE;
+            if (decode_varint(data, datalen, &stream_type, &consumed) == 0) {
+                if (is_grease_stream_type(stream_type)) {
+                    printf("[QUIC] GREASE uni-stream detected: type=0x%llx on stream %lld, ignoring per RFC 9114\n",
+                           (unsigned long long)stream_type, (long long)stream_id);
+
+                    /* Mark stream as GREASE for future data */
+                    if (stream) {
+                        stream->is_grease_stream = true;
+                    }
+
+                    /* Update flow control and discard data */
+                    ngtcp2_conn_extend_max_stream_offset(qconn->conn, stream_id, datalen);
+                    ngtcp2_conn_extend_max_offset(qconn->conn, datalen);
+                    return 0;  /* Do NOT pass to nghttp3 */
+                }
             }
 
-            uint8_t *new_buf = realloc(stream->recv_buf, new_size);
-            if (!new_buf) {
-                fprintf(stderr, "[QUIC] Failed to allocate receive buffer (%zu bytes)\n", new_size);
-                /* Free original buffer to prevent leak, reset stream buffer state */
-                free(stream->recv_buf);
-                stream->recv_buf = NULL;
-                stream->recv_buf_size = 0;
-                stream->recv_buf_len = 0;
-                return NGTCP2_ERR_CALLBACK_FAILURE;
-            }
-            stream->recv_buf = new_buf;
-            stream->recv_buf_size = new_size;
+            /* Debug: log non-GREASE uni-stream types */
+            printf("[QUIC DEBUG] Uni-stream %lld type=0x%llx (offset=%llu, len=%zu, fin=%d)\n",
+                   (long long)stream_id, (unsigned long long)stream_type,
+                   (unsigned long long)offset, datalen,
+                   (flags & NGTCP2_STREAM_DATA_FLAG_FIN) ? 1 : 0);
         }
-        memcpy(stream->recv_buf + stream->recv_buf_len, data, datalen);
-        stream->recv_buf_len += datalen;
     }
 
-    /* Always pass stream data to HTTP/3 layer (not just on FIN!) */
+    /* Pass valid HTTP/3 stream data to nghttp3 */
     if (qconn->http3_conn) {
-        nghttp3_ssize nconsumed = nghttp3_conn_read_stream(
+        ngtcp2_tstamp now = quic_timestamp();
+
+        nghttp3_ssize nconsumed = nghttp3_conn_read_stream2(
             qconn->http3_conn, stream_id, data, datalen,
-            (flags & NGTCP2_STREAM_DATA_FLAG_FIN) != 0);
+            (flags & NGTCP2_STREAM_DATA_FLAG_FIN) != 0,
+            now);
 
         if (nconsumed < 0) {
-            fprintf(stderr, "[QUIC] HTTP/3 read error on stream %lld: %s\n",
-                    (long long)stream_id, nghttp3_strerror((int)nconsumed));
-            /* Some errors are recoverable (e.g., unknown uni stream type) */
-            if (nconsumed != NGHTTP3_ERR_STREAM_NOT_FOUND) {
-                return NGTCP2_ERR_CALLBACK_FAILURE;
-            }
-        } else if (nconsumed > 0) {
-            /* Extend flow control credits for consumed data */
+            int err = (int)nconsumed;
+
+            fprintf(stderr, "[QUIC] HTTP/3 read error on stream %lld: %s (err=%d)\n",
+                    (long long)stream_id, nghttp3_strerror(err), err);
+
+            /* read_stream2가 음수를 반환하면 conn은 더 이상 사용 불가
+               (공식 문서: "음수 = connection error, 이후 API 호출은 UB") */
+            uint64_t app_err = nghttp3_err_infer_quic_app_error_code(err);
+            quic_connection_close(qconn, app_err);
+            return NGTCP2_ERR_CALLBACK_FAILURE;
+        }
+
+        if (nconsumed > 0) {
+            /* Flow control 크레딧 확장 */
             ngtcp2_conn_extend_max_stream_offset(qconn->conn, stream_id,
                                                   (uint64_t)nconsumed);
             ngtcp2_conn_extend_max_offset(qconn->conn, (uint64_t)nconsumed);
         }
     }
 
-    /* Update stream state on FIN */
-    if (flags & NGTCP2_STREAM_DATA_FLAG_FIN) {
-        stream->state = QUIC_STREAM_STATE_HALF_CLOSED_REMOTE;
+    /* bidi 스트림만 FIN 상태 추적 (uni는 nghttp3가 내부 관리) */
+    if ((flags & NGTCP2_STREAM_DATA_FLAG_FIN) &&
+        ngtcp2_is_bidi_stream(stream_id)) {
+        quic_stream_t *stream = quic_connection_find_stream(qconn, stream_id);
+        if (stream) {
+            stream->state = QUIC_STREAM_STATE_HALF_CLOSED_REMOTE;
+        }
     }
 
     return 0;
@@ -465,15 +523,24 @@ static int acked_stream_data_offset_cb(ngtcp2_conn *conn, int64_t stream_id,
     return 0;
 }
 
-/* Callback: Extend max stream data */
+/* Callback: Extend max stream data - resume file streaming when flow control allows */
 static int extend_max_stream_data_cb(ngtcp2_conn *conn, int64_t stream_id,
                                      uint64_t max_data, void *user_data,
                                      void *stream_user_data) {
     (void)conn;
-    (void)stream_id;
     (void)max_data;
-    (void)user_data;
     (void)stream_user_data;
+
+    quic_connection_t *qconn = (quic_connection_t *)user_data;
+    quic_stream_t *stream = quic_connection_find_stream(qconn, stream_id);
+
+    /* Resume file streaming if stream was blocked on flow control */
+    if (stream && stream->is_file_stream && stream->file_handle) {
+        if (qconn->http3_conn) {
+            nghttp3_conn_resume_stream(qconn->http3_conn, stream_id);
+        }
+    }
+
     return 0;
 }
 
@@ -600,6 +667,7 @@ quic_stream_t* quic_stream_create(quic_connection_t *conn) {
         return NULL;
     }
     stream->response_submitted = false;
+    stream->is_grease_stream = false;  /* GREASE detection happens in recv_stream_data_cb */
 
     /* Add to connection's stream list */
     stream->next = conn->streams;
@@ -679,10 +747,35 @@ void quic_stream_close(quic_stream_t *stream) {
     stream->state = QUIC_STREAM_STATE_CLOSED;
 }
 
+/* Cleanup file streaming resources */
+static void quic_file_stream_cleanup(quic_stream_t *stream) {
+    if (!stream) {
+        return;
+    }
+    if (stream->file_handle) {
+        fclose(stream->file_handle);
+        stream->file_handle = NULL;
+    }
+    if (stream->chunk_buf) {
+        free(stream->chunk_buf);
+        stream->chunk_buf = NULL;
+    }
+    stream->chunk_buf_size = 0;
+    stream->chunk_data_len = 0;
+    stream->chunk_offset = 0;
+    stream->file_offset = 0;
+    stream->file_length = 0;
+    stream->file_sent = 0;
+    stream->is_file_stream = false;
+}
+
 static void quic_stream_destroy(quic_stream_t *stream) {
     if (!stream) {
         return;
     }
+    /* Cleanup file streaming resources first */
+    quic_file_stream_cleanup(stream);
+    /* Free buffers */
     free(stream->recv_buf);
     free(stream->send_buf);
     free(stream);
@@ -1010,18 +1103,102 @@ static quic_connection_t* quic_server_find_connection_short(quic_server_t *serve
  * HTTP/3 Response Functions
  * ============================================ */
 
-/* Data reader for HTTP/3 responses - pulls from stream send buffer */
+/* Forward declaration for cleanup function */
+static void quic_file_stream_cleanup(quic_stream_t *stream);
+
+/* File stream data reader - reads chunks from file handle */
+static nghttp3_ssize quic_file_stream_read_data(quic_stream_t *stream,
+                                                 nghttp3_vec *vec,
+                                                 size_t veccnt,
+                                                 uint32_t *pflags) {
+    (void)veccnt;
+
+    /* Check if transfer is complete */
+    if (stream->file_sent >= stream->file_length) {
+        if (pflags) *pflags |= NGHTTP3_DATA_FLAG_EOF;
+        quic_file_stream_cleanup(stream);
+        return 0;
+    }
+
+    /* Check flow control window */
+    uint64_t max_data = ngtcp2_conn_get_max_stream_data_left(
+        stream->conn->conn, stream->stream_id);
+    if (max_data == 0) {
+        return NGHTTP3_ERR_WOULDBLOCK;
+    }
+
+    /* If chunk buffer has unconsumed data, provide it */
+    if (stream->chunk_offset < stream->chunk_data_len) {
+        size_t remaining = stream->chunk_data_len - stream->chunk_offset;
+        vec[0].base = stream->chunk_buf + stream->chunk_offset;
+        vec[0].len = remaining;
+
+        /* Check if this will complete the transfer */
+        if (stream->file_sent + remaining >= (size_t)stream->file_length && pflags) {
+            *pflags |= NGHTTP3_DATA_FLAG_EOF;
+        }
+
+        return 1;
+    }
+
+    /* Read new chunk from file */
+    size_t to_read = QUIC_FILE_CHUNK_SIZE;
+    int64_t remaining_file = stream->file_length - stream->file_sent;
+    if ((int64_t)to_read > remaining_file) {
+        to_read = (size_t)remaining_file;
+    }
+    if (to_read > max_data) {
+        to_read = (size_t)max_data;
+    }
+
+    if (to_read == 0) {
+        if (pflags) *pflags |= NGHTTP3_DATA_FLAG_EOF;
+        quic_file_stream_cleanup(stream);
+        return 0;
+    }
+
+    size_t bytes_read = fread(stream->chunk_buf, 1, to_read, stream->file_handle);
+    if (bytes_read == 0) {
+        /* EOF or error */
+        if (pflags) *pflags |= NGHTTP3_DATA_FLAG_EOF;
+        quic_file_stream_cleanup(stream);
+        return 0;
+    }
+
+    stream->chunk_data_len = bytes_read;
+    stream->chunk_offset = 0;
+
+    vec[0].base = stream->chunk_buf;
+    vec[0].len = bytes_read;
+
+    /* Check if this completes the transfer */
+    if (stream->file_sent + bytes_read >= (size_t)stream->file_length && pflags) {
+        *pflags |= NGHTTP3_DATA_FLAG_EOF;
+    }
+
+    return 1;
+}
+
+/* Data reader for HTTP/3 responses - pulls from stream send buffer or file */
 static nghttp3_ssize quic_read_data_callback(nghttp3_conn *h3conn, int64_t stream_id,
                                              nghttp3_vec *vec, size_t veccnt,
                                              uint32_t *pflags, void *conn_user_data,
                                              void *stream_user_data) {
     (void)h3conn;
+    (void)stream_id;
     (void)conn_user_data;
     if (!stream_user_data || veccnt == 0) {
         return NGHTTP3_ERR_CALLBACK_FAILURE;
     }
 
     quic_stream_t *stream = (quic_stream_t *)stream_user_data;
+
+    /* File streaming mode - read from file handle */
+    if (stream->is_file_stream && stream->file_handle) {
+        return quic_file_stream_read_data(stream, vec, veccnt, pflags);
+    }
+
+    /* Buffer mode - read from send buffer (for JSON responses etc.) */
     size_t available = (stream->send_buf_len > stream->send_offset)
                        ? (stream->send_buf_len - stream->send_offset)
                        : 0;
@@ -1706,11 +1883,23 @@ int quic_server_process_events(quic_server_t *server, int timeout_ms) {
                                               (size_t)stream_bytes);
                 quic_stream_t *s = quic_connection_find_stream(conn, stream_id);
                 if (s) {
-                    s->send_offset += (size_t)stream_bytes;
-                    if (s->send_offset >= s->send_buf_len) {
-                        /* All buffered data consumed; allow reuse */
-                        s->send_offset = 0;
-                        s->send_buf_len = 0;
+                    if (s->is_file_stream) {
+                        /* File streaming mode - update file transfer progress */
+                        s->file_sent += stream_bytes;
+                        s->chunk_offset += (size_t)stream_bytes;
+                        if (s->chunk_offset >= s->chunk_data_len) {
+                            /* Chunk fully sent, reset for next read */
+                            s->chunk_data_len = 0;
+                            s->chunk_offset = 0;
+                        }
+                    } else {
+                        /* Buffer mode - update send offset */
+                        s->send_offset += (size_t)stream_bytes;
+                        if (s->send_offset >= s->send_buf_len) {
+                            /* All buffered data consumed; allow reuse */
+                            s->send_offset = 0;
+                            s->send_buf_len = 0;
+                        }
                     }
                 }
             } else if (fin) {

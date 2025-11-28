@@ -95,6 +95,18 @@ struct quic_stream_s {
     size_t send_offset;
     bool response_submitted;
 
+    /* File streaming fields (for async chunked transfer) */
+    FILE *file_handle;           /* File handle for streaming */
+    int64_t file_offset;         /* Starting offset for Range requests */
+    int64_t file_length;         /* Total bytes to transfer */
+    int64_t file_sent;           /* Bytes already sent */
+    bool is_file_stream;         /* File streaming mode flag */
+    uint8_t *chunk_buf;          /* Chunk buffer for file reading */
+    size_t chunk_buf_size;       /* Chunk buffer capacity */
+    size_t chunk_data_len;       /* Valid data in chunk buffer */
+    size_t chunk_offset;         /* Current read position in chunk buffer */
+    char range_header[256];      /* Range header for 206 responses */
+
     /* HTTP/3 request data */
     char method[16];
     char path[2048];
@@ -103,6 +115,9 @@ struct quic_stream_s {
 
     /* User data */
     void *user_data;
+
+    /* GREASE stream tracking (RFC 9114 - silently discard) */
+    bool is_grease_stream;
 
     /* Linked list for connection's streams */
     quic_stream_t *next;

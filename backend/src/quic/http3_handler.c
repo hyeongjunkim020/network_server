@@ -35,15 +35,22 @@ static void http3_handle_static_file(quic_connection_t *conn,
                                      quic_stream_t *stream,
                                      const char *path);
 
-/* nghttp3 callback: Receive header */
+/* nghttp3 callback: Receive header
+ * 주의: HTTP request 헤더 콜백 - bidi 스트림에서만 호출되어야 함 */
 int http3_on_recv_header(nghttp3_conn *h3conn, int64_t stream_id,
                          int32_t token, nghttp3_rcbuf *name,
                          nghttp3_rcbuf *value, uint8_t flags,
                          void *user_data, void *stream_user_data) {
-    (void)h3conn;
     (void)token;
     (void)flags;
     (void)stream_user_data;
+
+    /* Uni-stream에서 header 콜백이 호출되면 버그 */
+    if (!ngtcp2_is_bidi_stream(stream_id)) {
+        fprintf(stderr, "[HTTP/3 WARNING] recv_header called for uni-stream %lld (unexpected)\n",
+                (long long)stream_id);
+        return 0;
+    }
 
     quic_connection_t *conn = (quic_connection_t *)user_data;
     quic_stream_t *stream = quic_connection_find_stream(conn, stream_id);
@@ -85,6 +92,12 @@ int http3_on_recv_header(nghttp3_conn *h3conn, int64_t stream_id,
                      value_vec.len : sizeof(stream->content_type) - 1;
         memcpy(stream->content_type, value_vec.base, len);
         stream->content_type[len] = '\0';
+    } else if (name_vec.len == 5 && memcmp(name_vec.base, "range", 5) == 0) {
+        /* Store Range header for later processing */
+        size_t len = value_vec.len < sizeof(stream->range_header) - 1 ?
+                     value_vec.len : sizeof(stream->range_header) - 1;
+        memcpy(stream->range_header, value_vec.base, len);
+        stream->range_header[len] = '\0';
     }
 
     return 0;
@@ -108,18 +121,30 @@ int http3_on_end_headers(nghttp3_conn *h3conn, int64_t stream_id,
     return 0;
 }
 
-/* nghttp3 callback: Receive data */
+/* nghttp3 callback: Receive data
+ * 주의: 이 콜백은 HTTP request body 데이터를 위한 것.
+ *       uni-stream (control/QPACK)은 nghttp3 내부에서 처리됨. */
 int http3_on_recv_data(nghttp3_conn *h3conn, int64_t stream_id,
                        const uint8_t *data, size_t datalen,
                        void *user_data, void *stream_user_data) {
-    (void)h3conn;
     (void)stream_user_data;
+
+    /* Uni-stream (control/QPACK)은 이 콜백에서 처리하지 않음
+       - nghttp3가 내부적으로 처리함
+       - 여기에 도달하면 버그이므로 경고 출력 */
+    if (!ngtcp2_is_bidi_stream(stream_id)) {
+        fprintf(stderr, "[HTTP/3 WARNING] recv_data called for uni-stream %lld (unexpected)\n",
+                (long long)stream_id);
+        return 0;  /* nghttp3 내부 처리에 맡김 */
+    }
 
     quic_connection_t *conn = (quic_connection_t *)user_data;
     quic_stream_t *stream = quic_connection_find_stream(conn, stream_id);
     if (!stream) {
         return 0;
     }
+
+    /* Bidi 요청 스트림에 대해서만 user_data 설정 */
     nghttp3_conn_set_stream_user_data(h3conn, stream_id, stream);
 
     /* Append to receive buffer */
@@ -336,6 +361,42 @@ static void http3_handle_videos(quic_stream_t *stream) {
     free(result);
 }
 
+/* Parse Range header (bytes=start-end) */
+static int http3_parse_range_header(const char *range_header, int64_t file_size,
+                                    int64_t *out_start, int64_t *out_end) {
+    if (!range_header || strncmp(range_header, "bytes=", 6) != 0) {
+        return -1;
+    }
+
+    const char *range = range_header + 6;
+    int64_t start = 0, end = file_size - 1;
+
+    if (range[0] == '-') {
+        /* bytes=-500 means last 500 bytes */
+        int64_t suffix_len = strtoll(range + 1, NULL, 10);
+        if (suffix_len > 0 && suffix_len <= file_size) {
+            start = file_size - suffix_len;
+        }
+    } else {
+        /* bytes=start-end or bytes=start- */
+        char *dash = strchr(range, '-');
+        if (!dash) return -1;
+
+        start = strtoll(range, NULL, 10);
+        if (dash[1] != '\0') {
+            end = strtoll(dash + 1, NULL, 10);
+        }
+    }
+
+    /* Validate range */
+    if (start < 0 || start >= file_size) return -1;
+    if (end < start || end >= file_size) end = file_size - 1;
+
+    *out_start = start;
+    *out_end = end;
+    return 0;
+}
+
 /* Handle video streaming request */
 static void http3_handle_stream_request(quic_connection_t *conn,
                                         quic_stream_t *stream,
@@ -377,8 +438,12 @@ static void http3_handle_stream_request(quic_connection_t *conn,
     snprintf(full_path, sizeof(full_path), "../%s", file_path_json->valuestring);
     fprintf(stderr, "[HTTP/3] Stream video %d: %s\n", video_id, full_path);
 
-    /* Send file (full content for now, Range support can be added) */
-    http3_send_file(stream, full_path, 0, -1);
+    /* Check for Range header and send file with Range support */
+    if (stream->range_header[0] != '\0') {
+        http3_send_file_range(stream, full_path, stream->range_header);
+    } else {
+        http3_send_file(stream, full_path, 0, -1);
+    }
     cJSON_Delete(json);
 }
 
@@ -401,7 +466,98 @@ int http3_send_json(quic_stream_t *stream, int status, const char *json) {
                                     (const uint8_t *)json, strlen(json));
 }
 
-/* Send file response */
+/* Send file with Range support (206 Partial Content) */
+int http3_send_file_range(quic_stream_t *stream, const char *path,
+                          const char *range_header) {
+    FILE *file = fopen(path, "rb");
+    if (!file) {
+        return quic_http3_send_error(stream, 404, "File not found");
+    }
+
+    /* Get file size */
+    fseek(file, 0, SEEK_END);
+    int64_t file_size = ftell(file);
+    fseek(file, 0, SEEK_SET);
+
+    /* Parse Range header */
+    int64_t range_start = 0, range_end = file_size - 1;
+    if (http3_parse_range_header(range_header, file_size, &range_start, &range_end) != 0) {
+        fclose(file);
+        return quic_http3_send_error(stream, 416, "Range Not Satisfiable");
+    }
+
+    int64_t content_length = range_end - range_start + 1;
+
+    /* Determine content type */
+    const char *ext = strrchr(path, '.');
+    const char *content_type = "application/octet-stream";
+    if (ext) {
+        if (strcmp(ext, ".mp4") == 0) content_type = "video/mp4";
+        else if (strcmp(ext, ".webm") == 0) content_type = "video/webm";
+        else if (strcmp(ext, ".mkv") == 0) content_type = "video/x-matroska";
+        else if (strcmp(ext, ".jpg") == 0 || strcmp(ext, ".jpeg") == 0)
+            content_type = "image/jpeg";
+        else if (strcmp(ext, ".png") == 0) content_type = "image/png";
+    }
+
+    /* Allocate chunk buffer for async streaming */
+    stream->chunk_buf = malloc(QUIC_FILE_CHUNK_SIZE);
+    if (!stream->chunk_buf) {
+        fclose(file);
+        return quic_http3_send_error(stream, 500, "Memory allocation failed");
+    }
+    stream->chunk_buf_size = QUIC_FILE_CHUNK_SIZE;
+    stream->chunk_data_len = 0;
+    stream->chunk_offset = 0;
+
+    /* Store file handle and metadata in stream for async reading */
+    stream->file_handle = file;
+    stream->file_offset = range_start;
+    stream->file_length = content_length;
+    stream->file_sent = 0;
+    stream->is_file_stream = true;
+
+    /* Seek to range start */
+    fseek(file, (long)range_start, SEEK_SET);
+
+    /* Build Content-Range header */
+    char content_range[64];
+    snprintf(content_range, sizeof(content_range), "bytes %lld-%lld/%lld",
+             (long long)range_start, (long long)range_end, (long long)file_size);
+
+    char content_length_str[32];
+    snprintf(content_length_str, sizeof(content_length_str), "%lld",
+             (long long)content_length);
+
+    /* Send 206 Partial Content headers */
+    const char *headers[][2] = {
+        {"content-type", content_type},
+        {"content-length", content_length_str},
+        {"content-range", content_range},
+        {"accept-ranges", "bytes"},
+        {NULL, NULL}
+    };
+
+    if (quic_http3_send_headers(stream, 206, headers) < 0) {
+        /* Cleanup on header send failure */
+        fclose(file);
+        free(stream->chunk_buf);
+        stream->file_handle = NULL;
+        stream->chunk_buf = NULL;
+        stream->is_file_stream = false;
+        return -1;
+    }
+
+    printf("[HTTP/3] Range streaming: %s (bytes %lld-%lld/%lld)\n",
+           path, (long long)range_start, (long long)range_end, (long long)file_size);
+
+    return 0;
+}
+
+/* Send file response - async chunked streaming version
+ * Instead of loading the entire file into memory, this stores the FILE handle
+ * in the stream and sends data in chunks via quic_read_data_callback.
+ */
 int http3_send_file(quic_stream_t *stream, const char *path,
                     int64_t offset, int64_t length) {
     FILE *file = fopen(path, "rb");
@@ -432,6 +588,28 @@ int http3_send_file(quic_stream_t *stream, const char *path,
         else if (strcmp(ext, ".png") == 0) content_type = "image/png";
     }
 
+    /* Allocate chunk buffer for async streaming */
+    stream->chunk_buf = malloc(QUIC_FILE_CHUNK_SIZE);
+    if (!stream->chunk_buf) {
+        fclose(file);
+        return quic_http3_send_error(stream, 500, "Memory allocation failed");
+    }
+    stream->chunk_buf_size = QUIC_FILE_CHUNK_SIZE;
+    stream->chunk_data_len = 0;
+    stream->chunk_offset = 0;
+
+    /* Store file handle and metadata in stream for async reading */
+    stream->file_handle = file;
+    stream->file_offset = offset;
+    stream->file_length = length;
+    stream->file_sent = 0;
+    stream->is_file_stream = true;
+
+    /* Seek to offset */
+    if (offset > 0) {
+        fseek(file, (long)offset, SEEK_SET);
+    }
+
     /* Send headers */
     char content_length_str[32];
     snprintf(content_length_str, sizeof(content_length_str), "%lld",
@@ -445,45 +623,20 @@ int http3_send_file(quic_stream_t *stream, const char *path,
     };
 
     if (quic_http3_send_headers(stream, 200, headers) < 0) {
+        /* Cleanup on header send failure */
         fclose(file);
+        free(stream->chunk_buf);
+        stream->file_handle = NULL;
+        stream->chunk_buf = NULL;
+        stream->is_file_stream = false;
         return -1;
     }
 
-    /* Seek to offset */
-    if (offset > 0) {
-        fseek(file, (long)offset, SEEK_SET);
-    }
+    /* Data will be sent via quic_read_data_callback when nghttp3 requests it */
+    printf("[HTTP/3] File streaming started: %s (%lld bytes)\n",
+           path, (long long)length);
 
-    /* Send file content in chunks - use heap allocation to prevent stack overflow */
-    #define HTTP3_FILE_BUFFER_SIZE 65536
-    uint8_t *buffer = malloc(HTTP3_FILE_BUFFER_SIZE);
-    if (!buffer) {
-        fclose(file);
-        return quic_http3_send_error(stream, 500, "Memory allocation failed");
-    }
-
-    int64_t remaining = length;
-    int result = 0;
-    while (remaining > 0) {
-        size_t chunk_size = (remaining < (int64_t)HTTP3_FILE_BUFFER_SIZE) ?
-                           (size_t)remaining : HTTP3_FILE_BUFFER_SIZE;
-        size_t bytes_read = fread(buffer, 1, chunk_size, file);
-        if (bytes_read == 0) {
-            break;
-        }
-
-        bool fin = (remaining <= (int64_t)bytes_read);
-        if (quic_http3_send_body(stream, buffer, bytes_read, fin) < 0) {
-            result = -1;
-            break;
-        }
-
-        remaining -= (int64_t)bytes_read;
-    }
-
-    free(buffer);
-    fclose(file);
-    return result;
+    return 0;
 }
 
 #endif /* ENABLE_QUIC */
