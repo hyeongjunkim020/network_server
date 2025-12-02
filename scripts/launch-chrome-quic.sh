@@ -26,4 +26,5 @@ echo ""
     --quic-version=h3 \
     --origin-to-force-quic-on="$QUIC_ORIGIN" \
     --ignore-certificate-errors-spki-list="$SPKI_HASH" \
+    --remote-debugging-port=9222 \
     "$FRONTEND_URL"

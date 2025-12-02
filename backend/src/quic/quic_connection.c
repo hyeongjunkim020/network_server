@@ -15,6 +15,35 @@
 /* Forward declaration */
 int quic_http3_init(quic_connection_t *conn);
 
+/* ★★★ ACK 콜백: 안전한 버퍼 관리를 위한 nghttp3 공식 패턴 ★★★
+ * nghttp3가 데이터 전송 완료 후 ACK 수신 시 호출
+ * - 버퍼 해제 타이밍 결정에 사용
+ * - 파일 스트리밍에서 청크 버퍼 재사용 시점 파악
+ */
+static int h3_acked_stream_data(nghttp3_conn *conn, int64_t stream_id,
+                                 uint64_t datalen, void *conn_user_data,
+                                 void *stream_user_data) {
+    (void)conn;
+    (void)stream_id;
+    (void)conn_user_data;
+
+    quic_stream_t *stream = (quic_stream_t *)stream_user_data;
+    if (stream) {
+        stream->acked_offset += datalen;
+        /* Debug: 대용량 스트리밍 시 ACK 진행 상황 확인 */
+        if (stream->is_file_stream && stream->file_length > 0) {
+            double progress = (double)stream->acked_offset / stream->file_length * 100.0;
+            if ((int)progress % 25 == 0 && progress > 0) {
+                printf("[QUIC] Stream %lld ACK progress: %.1f%% (%lld/%lld bytes)\n",
+                       (long long)stream_id, progress,
+                       (long long)stream->acked_offset,
+                       (long long)stream->file_length);
+            }
+        }
+    }
+    return 0;
+}
+
 /* Initialize HTTP/3 on this connection */
 int quic_http3_init(quic_connection_t *conn) {
     nghttp3_callbacks callbacks = {0};
@@ -25,6 +54,7 @@ int quic_http3_init(quic_connection_t *conn) {
     callbacks.end_headers = http3_on_end_headers;
     callbacks.recv_data = http3_on_recv_data;
     callbacks.end_stream = http3_on_end_stream;
+    callbacks.acked_stream_data = h3_acked_stream_data;  /* ★ ACK 콜백 등록 */
 
     /* Initialize settings */
     nghttp3_settings_default(&settings);

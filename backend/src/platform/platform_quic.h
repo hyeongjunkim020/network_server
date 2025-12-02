@@ -35,6 +35,7 @@
 /* Buffer sizes */
 #define QUIC_MAX_PKTLEN 1350
 #define QUIC_STREAM_BUFFER_SIZE 65536
+#define QUIC_FILE_BUFFER_COUNT 4   /* Moderate buffering to keep pipeline full */
 
 /* Forward declarations */
 typedef struct quic_server_s quic_server_t;
@@ -64,6 +65,26 @@ typedef enum {
     QUIC_STREAM_STATE_HALF_CLOSED_REMOTE,
     QUIC_STREAM_STATE_CLOSED
 } quic_stream_state_t;
+
+/* Chunk buffer state for double buffering
+ * - nghttp3 only references buffer pointers, doesn't copy data
+ * - SENDING buffer must never be overwritten while nghttp3 holds reference
+ */
+typedef enum {
+    CHUNK_BUF_EMPTY = 0,    /* Empty, can be filled with new data */
+    CHUNK_BUF_PENDING,      /* Data ready, waiting to be sent */
+    CHUNK_BUF_SENDING       /* nghttp3 holds reference - DO NOT MODIFY */
+} chunk_buf_state_t;
+
+/* Chunk buffer for file streaming double buffering */
+typedef struct {
+    uint8_t *data;              /* Buffer data pointer */
+    size_t data_len;            /* Valid data length in buffer */
+    size_t offset;              /* Current read position (for partial sends) */
+    size_t bytes_transmitted;   /* Bytes actually transmitted by ngtcp2 */
+    int64_t base_offset;        /* Stream offset where this buffer starts */
+    chunk_buf_state_t state;    /* Buffer state */
+} chunk_buffer_t;
 
 /* Server configuration */
 typedef struct {
@@ -100,12 +121,30 @@ struct quic_stream_s {
     int64_t file_offset;         /* Starting offset for Range requests */
     int64_t file_length;         /* Total bytes to transfer */
     int64_t file_sent;           /* Bytes already sent */
+    int64_t file_read;           /* Bytes already read from file */
     bool is_file_stream;         /* File streaming mode flag */
-    uint8_t *chunk_buf;          /* Chunk buffer for file reading */
-    size_t chunk_buf_size;       /* Chunk buffer capacity */
-    size_t chunk_data_len;       /* Valid data in chunk buffer */
-    size_t chunk_offset;         /* Current read position in chunk buffer */
+
+    /* Double buffering for file streaming
+     * - Prevents data corruption when nghttp3 holds buffer reference
+     * - One buffer can be SENDING while other is being filled
+     */
+    chunk_buffer_t buffers[QUIC_FILE_BUFFER_COUNT]; /* Multi buffers for file streaming */
+    int active_buf;              /* Index of currently sending buffer (0..count-1) */
+
     char range_header[256];      /* Range header for 206 responses */
+
+    /* HTTP/3 response header storage (must outlive nghttp3 usage)
+     * nghttp3 stores pointers, doesn't copy data - these must persist */
+    char status_str[4];              /* HTTP status code string (e.g., "206") */
+    char content_length_str[32];     /* Content-Length value */
+    char content_range_str[96];      /* Content-Range value */
+
+    /* EOF tracking for accurate Content-Length compliance */
+    int64_t file_provided;           /* Bytes passed to ngtcp2/nghttp3 for sending */
+    bool eof_flag_set;               /* EOF flag already sent to nghttp3 */
+
+    /* ACK tracking for safe buffer management */
+    int64_t acked_offset;            /* Bytes acknowledged by peer */
 
     /* HTTP/3 request data */
     char method[16];
@@ -388,6 +427,25 @@ int quic_http3_send_response(quic_stream_t *stream, int status,
  */
 int quic_http3_send_error(quic_stream_t *stream, int status,
                           const char *message);
+
+/* ============================================
+ * File Streaming Functions
+ * ============================================ */
+
+/**
+ * Initialize double buffers for file streaming
+ * Allocates two QUIC_FILE_CHUNK_SIZE buffers for async streaming
+ * @param stream Stream to initialize buffers for
+ * @return 0 on success, -1 on error (partial allocation rolled back)
+ */
+int quic_init_file_stream_buffers(quic_stream_t *stream);
+
+/**
+ * Cleanup double buffers for file streaming
+ * Frees both buffers and resets state
+ * @param stream Stream to cleanup buffers for
+ */
+void quic_cleanup_file_stream_buffers(quic_stream_t *stream);
 
 /* ============================================
  * Utility Functions

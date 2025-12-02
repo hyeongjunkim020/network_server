@@ -7,6 +7,7 @@
 
 #include "platform_quic.h"
 #include "platform_thread.h"
+#include "../auth.h"  /* For g_config.cors_origin */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -75,6 +76,12 @@ static int quic_connection_check(quic_connection_t *conn, const char *where) {
     }
     return 0;
 }
+
+/* Forward declarations for file streaming helpers */
+static void quic_file_stream_cleanup(quic_stream_t *stream);
+static size_t read_next_chunk_into_buffer(quic_stream_t *stream, chunk_buffer_t *buf);
+static int quic_provide_buffer(quic_stream_t *stream, int buf_idx,
+                               nghttp3_vec *vec, uint32_t *pflags);
 
 /* ============================================
  * GREASE Stream Detection (RFC 9114)
@@ -396,17 +403,102 @@ static int stream_close_cb(ngtcp2_conn *conn, uint32_t flags,
                            void *user_data, void *stream_user_data) {
     (void)conn;
     (void)flags;
-    (void)app_error_code;
+    (void)stream_user_data;
+
+    quic_connection_t *qconn = (quic_connection_t *)user_data;
+
+    /* ★ 핵심: nghttp3에도 스트림 종료 알림
+     * ngtcp2와 nghttp3 간 스트림 상태 동기화
+     */
+    if (qconn->http3_conn) {
+        nghttp3_conn_close_stream(qconn->http3_conn, stream_id, app_error_code);
+    }
+
+    quic_stream_t *stream = quic_connection_find_stream(qconn, stream_id);
+    if (stream) {
+        /* 스트림 자원 즉시 해제 */
+        quic_file_stream_cleanup(stream);
+
+        printf("[QUIC] Stream closed: %lld app_error=0x%llx provided=%lld/%lld sent=%lld acked=%lld state=%d\n",
+               (long long)stream_id, (unsigned long long)app_error_code,
+               (long long)stream->file_provided, (long long)stream->file_length,
+               (long long)stream->file_sent, (long long)stream->acked_offset,
+               stream->state);
+        if (stream->is_file_stream && stream->file_length > 0 &&
+            stream->file_provided < stream->file_length) {
+            fprintf(stderr,
+                    "[QUIC] WARNING: Stream %lld closed before EOF (provided=%lld, sent=%lld, acked=%lld, length=%lld)\n",
+                    (long long)stream_id,
+                    (long long)stream->file_provided,
+                    (long long)stream->file_sent,
+                    (long long)stream->acked_offset,
+                    (long long)stream->file_length);
+        }
+        stream->state = QUIC_STREAM_STATE_CLOSED;
+        printf("[QUIC] Stream closed: %lld\n", (long long)stream_id);
+    }
+
+    return 0;
+}
+
+/* Callback: Receive RESET_STREAM from client
+ * 클라이언트가 스트림 수신을 중단하고 RESET_STREAM 전송
+ * nghttp3에게 read 방향 종료 알림
+ */
+static int recv_reset_stream_cb(ngtcp2_conn *conn, int64_t stream_id,
+                                 uint64_t final_size, uint64_t app_error_code,
+                                 void *user_data, void *stream_user_data) {
+    (void)conn;
     (void)stream_user_data;
 
     quic_connection_t *qconn = (quic_connection_t *)user_data;
     quic_stream_t *stream = quic_connection_find_stream(qconn, stream_id);
 
-    if (stream) {
+    if (qconn->http3_conn) {
+        nghttp3_conn_shutdown_stream_read(qconn->http3_conn, stream_id);
+    }
+    if (stream && stream->is_file_stream) {
+        quic_file_stream_cleanup(stream);  /* 즉시 자원 해제 */
         stream->state = QUIC_STREAM_STATE_CLOSED;
-        printf("[QUIC] Stream closed: %lld\n", (long long)stream_id);
     }
 
+    printf("[QUIC] RESET_STREAM received: stream %lld app_error=0x%llx final_size=%llu provided=%lld/%lld sent=%lld acked=%lld (cleanup applied)\n",
+           (long long)stream_id, (unsigned long long)app_error_code,
+           (unsigned long long)final_size,
+           stream ? (long long)stream->file_provided : -1,
+           stream ? (long long)stream->file_length : -1,
+           stream ? (long long)stream->file_sent : -1,
+           stream ? (long long)stream->acked_offset : -1);
+    return 0;
+}
+
+/* Callback: Receive STOP_SENDING from client
+ * 클라이언트가 더 이상 데이터를 원하지 않아 STOP_SENDING 전송
+ * nghttp3에게 write 방향 종료 알림
+ */
+static int recv_stop_sending_cb(ngtcp2_conn *conn, int64_t stream_id,
+                                 uint64_t app_error_code,
+                                 void *user_data, void *stream_user_data) {
+    (void)conn;
+    (void)stream_user_data;
+
+    quic_connection_t *qconn = (quic_connection_t *)user_data;
+    quic_stream_t *stream = quic_connection_find_stream(qconn, stream_id);
+
+    if (qconn->http3_conn) {
+        nghttp3_conn_shutdown_stream_write(qconn->http3_conn, stream_id);
+    }
+    if (stream && stream->is_file_stream) {
+        quic_file_stream_cleanup(stream);  /* 즉시 자원 해제 */
+        stream->state = QUIC_STREAM_STATE_CLOSED;
+    }
+
+    printf("[QUIC] STOP_SENDING received: stream %lld app_error=0x%llx provided=%lld/%lld sent=%lld acked=%lld (cleanup applied)\n",
+           (long long)stream_id, (unsigned long long)app_error_code,
+           stream ? (long long)stream->file_provided : -1,
+           stream ? (long long)stream->file_length : -1,
+           stream ? (long long)stream->file_sent : -1,
+           stream ? (long long)stream->acked_offset : -1);
     return 0;
 }
 
@@ -515,11 +607,55 @@ static int acked_stream_data_offset_cb(ngtcp2_conn *conn, int64_t stream_id,
                                        uint64_t offset, uint64_t datalen,
                                        void *user_data, void *stream_user_data) {
     (void)conn;
-    (void)stream_id;
-    (void)offset;
-    (void)datalen;
-    (void)user_data;
     (void)stream_user_data;
+
+    quic_connection_t *qconn = (quic_connection_t *)user_data;
+    quic_stream_t *stream = quic_connection_find_stream(qconn, stream_id);
+    if (!stream || !stream->is_file_stream) {
+        return 0;
+    }
+
+    int64_t ack_end = (int64_t)offset + (int64_t)datalen;
+    if (ack_end > stream->acked_offset) {
+        stream->acked_offset = ack_end;
+    }
+
+    /* ACK된 버퍼 비우기 */
+    for (int i = 0; i < QUIC_FILE_BUFFER_COUNT; i++) {
+        chunk_buffer_t *buf = &stream->buffers[i];
+        if (buf->state == CHUNK_BUF_SENDING) {
+            int64_t buf_end = buf->base_offset + (int64_t)buf->data_len;
+            if (stream->acked_offset >= buf_end) {
+                buf->state = CHUNK_BUF_EMPTY;
+                buf->offset = 0;
+                buf->data_len = 0;
+                buf->bytes_transmitted = 0;
+                buf->base_offset = 0;
+            }
+        }
+    }
+
+    /* 비어있는 버퍼에 프리페치 */
+    for (int i = 0; i < QUIC_FILE_BUFFER_COUNT; i++) {
+        chunk_buffer_t *buf = &stream->buffers[i];
+        if (buf->state == CHUNK_BUF_EMPTY && stream->file_read < stream->file_length) {
+            size_t prefetched = read_next_chunk_into_buffer(stream, buf);
+            if (prefetched > 0) {
+                fprintf(stderr, "[ACK] stream=%lld BUF[%d]:PREFETCH len=%zu (acked=%lld)\n",
+                        (long long)stream_id, i, prefetched,
+                        (long long)stream->acked_offset);
+            }
+        }
+    }
+
+    /* 데이터가 준비되었으면 스트림 재개 */
+    if (qconn->http3_conn) {
+        if (stream->state != QUIC_STREAM_STATE_CLOSED &&
+            (stream->file_provided < stream->file_length)) {
+            nghttp3_conn_resume_stream(qconn->http3_conn, stream_id);
+        }
+    }
+
     return 0;
 }
 
@@ -623,6 +759,10 @@ static void init_ngtcp2_callbacks(ngtcp2_callbacks *callbacks) {
     callbacks->acked_stream_data_offset = acked_stream_data_offset_cb;
     callbacks->extend_max_stream_data = extend_max_stream_data_cb;
     callbacks->handshake_completed = handshake_completed_cb;
+
+    /* Stream reset/stop callbacks for ngtcp2 ↔ nghttp3 sync */
+    callbacks->stream_reset = recv_reset_stream_cb;
+    callbacks->stream_stop_sending = recv_stop_sending_cb;
 
     /* Crypto callbacks from ngtcp2_crypto_ossl (with debug wrappers) */
     callbacks->recv_client_initial = recv_client_initial_wrapper;
@@ -747,6 +887,58 @@ void quic_stream_close(quic_stream_t *stream) {
     stream->state = QUIC_STREAM_STATE_CLOSED;
 }
 
+/* ============================================
+ * Double Buffering Helper Functions
+ * ============================================ */
+
+/* Initialize double buffers for file streaming
+ * Returns 0 on success, -1 on error (partial allocation rolled back)
+ */
+int quic_init_file_stream_buffers(quic_stream_t *stream) {
+    if (!stream) {
+        return -1;
+    }
+
+    for (int i = 0; i < QUIC_FILE_BUFFER_COUNT; i++) {
+        stream->buffers[i].data = (uint8_t *)malloc(QUIC_FILE_CHUNK_SIZE);
+        if (!stream->buffers[i].data) {
+            /* Rollback: free previously allocated buffers */
+            for (int j = 0; j < i; j++) {
+                free(stream->buffers[j].data);
+                stream->buffers[j].data = NULL;
+            }
+            return -1;
+        }
+        stream->buffers[i].data_len = 0;
+        stream->buffers[i].offset = 0;
+        stream->buffers[i].bytes_transmitted = 0;
+        stream->buffers[i].base_offset = 0;
+        stream->buffers[i].state = CHUNK_BUF_EMPTY;
+    }
+    stream->active_buf = 0;
+    return 0;
+}
+
+/* Cleanup double buffers */
+void quic_cleanup_file_stream_buffers(quic_stream_t *stream) {
+    if (!stream) {
+        return;
+    }
+
+    for (int i = 0; i < QUIC_FILE_BUFFER_COUNT; i++) {
+        if (stream->buffers[i].data) {
+            free(stream->buffers[i].data);
+            stream->buffers[i].data = NULL;
+        }
+        stream->buffers[i].data_len = 0;
+        stream->buffers[i].offset = 0;
+        stream->buffers[i].bytes_transmitted = 0;
+        stream->buffers[i].base_offset = 0;
+        stream->buffers[i].state = CHUNK_BUF_EMPTY;
+    }
+    stream->active_buf = 0;
+}
+
 /* Cleanup file streaming resources */
 static void quic_file_stream_cleanup(quic_stream_t *stream) {
     if (!stream) {
@@ -756,16 +948,17 @@ static void quic_file_stream_cleanup(quic_stream_t *stream) {
         fclose(stream->file_handle);
         stream->file_handle = NULL;
     }
-    if (stream->chunk_buf) {
-        free(stream->chunk_buf);
-        stream->chunk_buf = NULL;
-    }
-    stream->chunk_buf_size = 0;
-    stream->chunk_data_len = 0;
-    stream->chunk_offset = 0;
+
+    /* Cleanup double buffers */
+    quic_cleanup_file_stream_buffers(stream);
+
     stream->file_offset = 0;
     stream->file_length = 0;
     stream->file_sent = 0;
+    stream->file_read = 0;
+    stream->file_provided = 0;
+    stream->eof_flag_set = false;
+    stream->acked_offset = 0;
     stream->is_file_stream = false;
 }
 
@@ -877,10 +1070,11 @@ static quic_connection_t* quic_connection_create(quic_server_t *server,
     ngtcp2_transport_params_default(&params);
     params.initial_max_streams_bidi = 100;
     params.initial_max_streams_uni = 100;
-    params.initial_max_data = 10 * 1024 * 1024;  /* 10MB */
-    params.initial_max_stream_data_bidi_local = 1024 * 1024;  /* 1MB */
-    params.initial_max_stream_data_bidi_remote = 1024 * 1024;
-    params.initial_max_stream_data_uni = 1024 * 1024;
+    params.initial_max_data = 256 * 1024 * 1024;  /* 256MB connection window */
+    params.initial_max_stream_data_bidi_local = 32 * 1024 * 1024;   /* 32MB per-stream send */
+    params.initial_max_stream_data_bidi_remote = 32 * 1024 * 1024;  /* 32MB per-stream recv */
+    params.initial_max_stream_data_uni = 8 * 1024 * 1024;           /* uni streams smaller */
+    params.max_idle_timeout = 120 * NGTCP2_SECONDS; /* 길게 유지 (이어보기 등) */
     params.max_idle_timeout = 30 * NGTCP2_SECONDS;
 
     /* Generate stateless reset token */
@@ -1103,80 +1297,161 @@ static quic_connection_t* quic_server_find_connection_short(quic_server_t *serve
  * HTTP/3 Response Functions
  * ============================================ */
 
-/* Forward declaration for cleanup function */
-static void quic_file_stream_cleanup(quic_stream_t *stream);
 
-/* File stream data reader - reads chunks from file handle */
+/* Helper: Read next chunk into an EMPTY buffer, making it PENDING
+ * Returns bytes read, 0 on EOF/error */
+static size_t read_next_chunk_into_buffer(quic_stream_t *stream, chunk_buffer_t *buf) {
+    if (!stream || !buf || !stream->file_handle) {
+        return 0;
+    }
+    if (buf->state != CHUNK_BUF_EMPTY) {
+        return 0;  /* Buffer must be empty */
+    }
+
+    /* Calculate how much to read */
+    int64_t remaining_file = stream->file_length - stream->file_read;
+    size_t to_read = QUIC_FILE_CHUNK_SIZE;
+    if ((int64_t)to_read > remaining_file) {
+        to_read = (size_t)remaining_file;
+    }
+
+    if (to_read == 0) {
+        return 0;
+    }
+
+    /* Read from file */
+    int64_t base = stream->file_read;  /* logical stream offset for this buffer */
+    size_t bytes_read = fread(buf->data, 1, to_read, stream->file_handle);
+    if (bytes_read == 0) {
+        return 0;
+    }
+
+    buf->data_len = bytes_read;
+    buf->offset = 0;
+    buf->bytes_transmitted = 0;  /* 핵심: 새 청크 로드 시 전송량 초기화 */
+    buf->base_offset = base;     /* 이 버퍼의 스트림 시작 오프셋 */
+    buf->state = CHUNK_BUF_PENDING;
+    stream->file_read += bytes_read;
+
+    return bytes_read;
+}
+
+/* Helper: Provide a buffer (PENDING or SENDING with remaining data) to nghttp3 */
+static int quic_provide_buffer(quic_stream_t *stream, int buf_idx,
+                               nghttp3_vec *vec, uint32_t *pflags) {
+    if (!stream || buf_idx < 0 || buf_idx >= QUIC_FILE_BUFFER_COUNT) {
+        return 0;
+    }
+
+    chunk_buffer_t *buf = &stream->buffers[buf_idx];
+
+    if (buf->state == CHUNK_BUF_PENDING) {
+        buf->state = CHUNK_BUF_SENDING;
+        stream->active_buf = buf_idx;
+    }
+
+    if (buf->state != CHUNK_BUF_SENDING || buf->offset >= buf->data_len) {
+        return 0;
+    }
+
+    /* Ensure in-order: only provide the buffer that matches current file_provided */
+    if (buf->base_offset != stream->file_provided) {
+        return 0;
+    }
+
+    size_t to_provide = buf->data_len - buf->offset;
+    vec[0].base = buf->data + buf->offset;
+    vec[0].len = to_provide;
+
+    stream->file_provided += (int64_t)to_provide;
+    buf->offset = buf->data_len;
+
+    fprintf(stderr, "[FILE_READ] stream=%lld BUF[%d]:PROVIDE len=%zu file_provided=%lld/%lld\n",
+            (long long)stream->stream_id, buf_idx, to_provide,
+            (long long)stream->file_provided, (long long)stream->file_length);
+
+    if (pflags && !stream->eof_flag_set &&
+        stream->file_provided >= stream->file_length) {
+        *pflags |= NGHTTP3_DATA_FLAG_EOF;
+        stream->eof_flag_set = true;
+    }
+
+    return 1;
+}
+
+/* File stream data reader - Double Buffering Implementation
+ *
+ * 핵심 불변식: SENDING 상태 버퍼는 절대 덮어쓰지 않음
+ * nghttp3는 버퍼 포인터만 참조하므로 데이터가 전송되는 동안 버퍼 보호 필수
+ *
+ * 상태 전이:
+ *   EMPTY → [fread] → PENDING → [return vec] → SENDING → [write loop] → EMPTY
+ */
 static nghttp3_ssize quic_file_stream_read_data(quic_stream_t *stream,
                                                  nghttp3_vec *vec,
                                                  size_t veccnt,
                                                  uint32_t *pflags) {
     (void)veccnt;
 
-    /* Check if transfer is complete */
-    if (stream->file_sent >= stream->file_length) {
-        if (pflags) *pflags |= NGHTTP3_DATA_FLAG_EOF;
-        quic_file_stream_cleanup(stream);
-        return 0;
-    }
-
-    /* Check flow control window */
-    uint64_t max_data = ngtcp2_conn_get_max_stream_data_left(
-        stream->conn->conn, stream->stream_id);
-    if (max_data == 0) {
-        return NGHTTP3_ERR_WOULDBLOCK;
-    }
-
-    /* If chunk buffer has unconsumed data, provide it */
-    if (stream->chunk_offset < stream->chunk_data_len) {
-        size_t remaining = stream->chunk_data_len - stream->chunk_offset;
-        vec[0].base = stream->chunk_buf + stream->chunk_offset;
-        vec[0].len = remaining;
-
-        /* Check if this will complete the transfer */
-        if (stream->file_sent + remaining >= (size_t)stream->file_length && pflags) {
+    /* 1. 남은 전송량 확인 (실제 제공 기준) */
+    if (stream->file_provided >= stream->file_length) {
+        if (pflags && !stream->eof_flag_set) {
             *pflags |= NGHTTP3_DATA_FLAG_EOF;
+            stream->eof_flag_set = true;
         }
-
-        return 1;
-    }
-
-    /* Read new chunk from file */
-    size_t to_read = QUIC_FILE_CHUNK_SIZE;
-    int64_t remaining_file = stream->file_length - stream->file_sent;
-    if ((int64_t)to_read > remaining_file) {
-        to_read = (size_t)remaining_file;
-    }
-    if (to_read > max_data) {
-        to_read = (size_t)max_data;
-    }
-
-    if (to_read == 0) {
-        if (pflags) *pflags |= NGHTTP3_DATA_FLAG_EOF;
-        quic_file_stream_cleanup(stream);
         return 0;
     }
 
-    size_t bytes_read = fread(stream->chunk_buf, 1, to_read, stream->file_handle);
-    if (bytes_read == 0) {
-        /* EOF or error */
-        if (pflags) *pflags |= NGHTTP3_DATA_FLAG_EOF;
-        quic_file_stream_cleanup(stream);
-        return 0;
+    /* 2. 현재 제공 가능한 버퍼 선택 (in-order: base_offset == file_provided) */
+    for (int i = 0; i < QUIC_FILE_BUFFER_COUNT; i++) {
+        if (quic_provide_buffer(stream, i, vec, pflags)) {
+            stream->active_buf = i;
+            /* Prefetch into any empty buffers to keep pipeline full */
+            for (int j = 0; j < QUIC_FILE_BUFFER_COUNT; j++) {
+                chunk_buffer_t *pref = &stream->buffers[j];
+                if (pref->state == CHUNK_BUF_EMPTY && stream->file_read < stream->file_length) {
+                    size_t prefetched = read_next_chunk_into_buffer(stream, pref);
+                    if (prefetched > 0) {
+                        fprintf(stderr, "[FILE_READ] stream=%lld BUF[%d]:PREFETCH len=%zu\n",
+                                (long long)stream->stream_id, j, prefetched);
+                    }
+                }
+            }
+            return 1;
+        }
     }
 
-    stream->chunk_data_len = bytes_read;
-    stream->chunk_offset = 0;
-
-    vec[0].base = stream->chunk_buf;
-    vec[0].len = bytes_read;
-
-    /* Check if this completes the transfer */
-    if (stream->file_sent + bytes_read >= (size_t)stream->file_length && pflags) {
-        *pflags |= NGHTTP3_DATA_FLAG_EOF;
+    /* 3. EMPTY 버퍼에 새 청크를 읽어 즉시 제공 (아직 읽을 데이터가 남은 경우) */
+    for (int i = 0; i < QUIC_FILE_BUFFER_COUNT; i++) {
+        chunk_buffer_t *buf = &stream->buffers[i];
+        if (buf->state == CHUNK_BUF_EMPTY && stream->file_read < stream->file_length) {
+            size_t bytes_read = read_next_chunk_into_buffer(stream, buf);
+            if (bytes_read > 0) {
+                buf->state = CHUNK_BUF_SENDING;
+                stream->active_buf = i;
+                if (quic_provide_buffer(stream, i, vec, pflags)) {
+                    /* Prefetch 나머지 빈 버퍼 */
+                    for (int j = 0; j < QUIC_FILE_BUFFER_COUNT; j++) {
+                        chunk_buffer_t *pref = &stream->buffers[j];
+                        if (pref->state == CHUNK_BUF_EMPTY && stream->file_read < stream->file_length) {
+                            size_t prefetched = read_next_chunk_into_buffer(stream, pref);
+                            if (prefetched > 0) {
+                                fprintf(stderr, "[FILE_READ] stream=%lld BUF[%d]:PREFETCH len=%zu\n",
+                                        (long long)stream->stream_id, j, prefetched);
+                            }
+                        }
+                    }
+                    return 1;
+                }
+            }
+        }
     }
 
-    return 1;
+    /* 5. 더 제공할 데이터 없음(전송/ACK 대기) */
+    fprintf(stderr, "[FILE_READ] stream=%lld BLOCKED (provided %lld/%lld)\n",
+            (long long)stream->stream_id,
+            (long long)stream->file_provided, (long long)stream->file_length);
+    return NGHTTP3_ERR_WOULDBLOCK;
 }
 
 /* Data reader for HTTP/3 responses - pulls from stream send buffer or file */
@@ -1256,13 +1531,13 @@ int quic_http3_send_headers(quic_stream_t *stream, int status,
         return -1;
     }
 
-    /* :status pseudo-header */
-    char status_str[4];
-    snprintf(status_str, sizeof(status_str), "%d", status);
+    /* :status pseudo-header - use stream's persistent buffer to avoid use-after-free
+     * nghttp3 stores pointer, doesn't copy - must outlive nghttp3 usage */
+    snprintf(stream->status_str, sizeof(stream->status_str), "%d", status);
     nva[0].name = (uint8_t *)":status";
     nva[0].namelen = 7;
-    nva[0].value = (uint8_t *)status_str;
-    nva[0].valuelen = strlen(status_str);
+    nva[0].value = (uint8_t *)stream->status_str;
+    nva[0].valuelen = strlen(stream->status_str);
 
     /* Copy additional headers */
     for (size_t i = 0; i < num_headers; i++) {
@@ -1317,9 +1592,16 @@ int quic_http3_send_response(quic_stream_t *stream, int status,
     char content_length_str[32];
     snprintf(content_length_str, sizeof(content_length_str), "%zu", body_len);
 
+    /* CORS origin from config, fallback to "*" */
+    const char *origin = g_config.cors_origin[0] ? g_config.cors_origin : "*";
+
     const char *headers[][2] = {
         {"content-type", content_type},
         {"content-length", content_length_str},
+        {"access-control-allow-origin", origin},
+        {"access-control-allow-credentials", "true"},
+        {"access-control-expose-headers", "Content-Length, Content-Range, Accept-Ranges"},
+        {"vary", "Origin"},
         {NULL, NULL}
     };
 
@@ -1844,22 +2126,42 @@ int quic_server_process_events(quic_server_t *server, int timeout_ms) {
 
         if (nwrite < 0) {
             if (nwrite == NGTCP2_ERR_WRITE_MORE) {
-                /* Warn if too many WRITE_MORE iterations */
-                if (write_iterations >= QUIC_WRITE_MORE_WARNING_THRESHOLD) {
-                    fprintf(stderr, "[QUIC] Warning: %d WRITE_MORE iterations, may indicate issue\n",
-                            write_iterations);
-                    if (write_iterations >= QUIC_MAX_WRITE_ITERATIONS - 1) {
-                        fprintf(stderr, "[QUIC] Error: Max write iterations reached, breaking loop\n");
-                        break;
-                    }
+                /* 보통은 다음 패킷 생성 가능, 하지만 너무 많으면 탈출 */
+                if (write_iterations >= 100) {
+                    break;  /* congestion/flow control 대기 */
                 }
                 continue;
             }
-            /* Flow control errors are normal - only log real errors */
-            if (nwrite != NGTCP2_ERR_STREAM_DATA_BLOCKED) {
-                fprintf(stderr, "[QUIC] ngtcp2_conn_write error: %s\n",
-                        ngtcp2_strerror((int)nwrite));
+            /* ★ ERR_STREAM_SHUT_WR / ERR_STREAM_NOT_FOUND 처리
+             * ngtcp2에서 스트림이 닫혔지만 nghttp3는 모르는 상태
+             * nghttp3에게 알려주고 다음 스트림/ACK 처리 계속
+             */
+            if (nwrite == NGTCP2_ERR_STREAM_SHUT_WR ||
+                nwrite == NGTCP2_ERR_STREAM_NOT_FOUND) {
+
+                /* nghttp3에게 스트림 종료 알림 */
+                if (stream_id >= 0 && conn->http3_conn) {
+                    nghttp3_conn_shutdown_stream_write(conn->http3_conn, stream_id);
+                }
+
+                /* 내부 상태도 업데이트 */
+                quic_stream_t *s = quic_connection_find_stream(conn, stream_id);
+                if (s) {
+                    s->state = QUIC_STREAM_STATE_HALF_CLOSED_LOCAL;
+                }
+
+                /* 이 스트림만 건너뛰고 다른 스트림/ACK 처리 계속 */
+                continue;
             }
+
+            /* Flow control blocked - 클라이언트 ACK 대기 필요, 즉시 탈출 */
+            if (nwrite == NGTCP2_ERR_STREAM_DATA_BLOCKED) {
+                break;
+            }
+
+            /* 진짜 fatal 에러만 break */
+            fprintf(stderr, "[QUIC] ngtcp2_conn_write error: %s\n",
+                    ngtcp2_strerror((int)nwrite));
             break;
         }
 
@@ -1884,13 +2186,40 @@ int quic_server_process_events(quic_server_t *server, int timeout_ms) {
                 quic_stream_t *s = quic_connection_find_stream(conn, stream_id);
                 if (s) {
                     if (s->is_file_stream) {
-                        /* File streaming mode - update file transfer progress */
-                        s->file_sent += stream_bytes;
-                        s->chunk_offset += (size_t)stream_bytes;
-                        if (s->chunk_offset >= s->chunk_data_len) {
-                            /* Chunk fully sent, reset for next read */
-                            s->chunk_data_len = 0;
-                            s->chunk_offset = 0;
+                        /* File streaming mode - 버퍼 상태 관리
+                         *
+                         * stream_bytes를 현재 SENDING 상태인 버퍼에 할당.
+                         * 버퍼가 완전히 전송되면 EMPTY로 전환하고 prefetch.
+                         */
+                        s->file_sent += (size_t)stream_bytes;
+
+                        /* DEBUG: stream_bytes 값 확인 */
+                        fprintf(stderr, "[WRITE_LOOP] stream=%lld stream_bytes=%zd\n",
+                                (long long)stream_id, (ssize_t)stream_bytes);
+
+                        /* 남은 stream_bytes를 버퍼에 할당 */
+                        /* 핵심: active_buf를 먼저 처리해야 함 (read_data가 active_buf 기준으로 반환) */
+                        size_t remaining = (size_t)stream_bytes;
+                        int buf_order[QUIC_FILE_BUFFER_COUNT];
+                        for (int i = 0; i < QUIC_FILE_BUFFER_COUNT; i++) {
+                            buf_order[i] = (s->active_buf + i) % QUIC_FILE_BUFFER_COUNT;
+                        }
+                        for (int i = 0; i < QUIC_FILE_BUFFER_COUNT && remaining > 0; i++) {
+                            int buf_idx = buf_order[i];
+                            chunk_buffer_t *buf = &s->buffers[buf_idx];
+                            if (buf->state == CHUNK_BUF_SENDING) {
+                                size_t can_consume = buf->data_len - buf->bytes_transmitted;
+                                size_t consumed = (remaining < can_consume) ? remaining : can_consume;
+                                buf->bytes_transmitted += consumed;
+                                remaining -= consumed;
+
+                                fprintf(stderr, "[WRITE_LOOP] BUF[%d] consumed=%zu transmitted=%zu/%zu\n",
+                                        buf_idx, consumed, buf->bytes_transmitted, buf->data_len);
+
+                                if (buf->bytes_transmitted >= buf->data_len) {
+                                    fprintf(stderr, "[WRITE_LOOP] BUF[%d] COMPLETE (awaiting ACK)\n", buf_idx);
+                                }
+                            }
                         }
                     } else {
                         /* Buffer mode - update send offset */

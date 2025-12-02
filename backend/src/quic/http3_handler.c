@@ -103,21 +103,21 @@ int http3_on_recv_header(nghttp3_conn *h3conn, int64_t stream_id,
     return 0;
 }
 
-/* nghttp3 callback: End of headers */
+/* nghttp3 callback: End of headers
+ * 주의: fin=true여도 여기서 요청 처리하지 않음.
+ *       모든 요청 처리는 on_end_stream()에서 통합 수행 (중복 호출 방지) */
 int http3_on_end_headers(nghttp3_conn *h3conn, int64_t stream_id,
                          int fin, void *user_data, void *stream_user_data) {
     (void)h3conn;
+    (void)stream_id;
+    (void)fin;
+    (void)user_data;
     (void)stream_user_data;
 
-    quic_connection_t *conn = (quic_connection_t *)user_data;
-    quic_stream_t *stream = quic_connection_find_stream(conn, stream_id);
-
-    if (fin && stream) {
-        /* No body - process request immediately */
-        http3_handle_request(conn, stream, stream->method, stream->path,
-                            NULL, 0);
-    }
-
+    /* 요청 처리는 on_end_stream()에서 수행
+     * - body가 없는 요청(GET 등): fin=true이지만 on_end_stream()도 호출됨
+     * - body가 있는 요청(POST 등): fin=false, on_end_stream()에서 처리
+     * 여기서 처리하면 on_end_stream()에서 중복 호출되어 스트림 오류 발생 */
     return 0;
 }
 
@@ -219,10 +219,13 @@ void http3_handle_request(quic_connection_t *conn,
 
     /* Handle OPTIONS (CORS preflight) */
     if (strcmp(method, "OPTIONS") == 0) {
+        const char *origin = g_config.cors_origin[0] ? g_config.cors_origin : "*";
         const char *headers[][2] = {
-            {"access-control-allow-origin", "*"},
+            {"access-control-allow-origin", origin},
+            {"vary", "Origin"},
             {"access-control-allow-methods", "GET, POST, PUT, DELETE, OPTIONS"},
             {"access-control-allow-headers", "Content-Type, Authorization"},
+            {"access-control-allow-credentials", "true"},
             {"access-control-max-age", "86400"},
             {NULL, NULL}
         };
@@ -500,50 +503,56 @@ int http3_send_file_range(quic_stream_t *stream, const char *path,
         else if (strcmp(ext, ".png") == 0) content_type = "image/png";
     }
 
-    /* Allocate chunk buffer for async streaming */
-    stream->chunk_buf = malloc(QUIC_FILE_CHUNK_SIZE);
-    if (!stream->chunk_buf) {
+    /* Allocate double buffers for async streaming */
+    if (quic_init_file_stream_buffers(stream) < 0) {
         fclose(file);
         return quic_http3_send_error(stream, 500, "Memory allocation failed");
     }
-    stream->chunk_buf_size = QUIC_FILE_CHUNK_SIZE;
-    stream->chunk_data_len = 0;
-    stream->chunk_offset = 0;
 
     /* Store file handle and metadata in stream for async reading */
     stream->file_handle = file;
     stream->file_offset = range_start;
     stream->file_length = content_length;
     stream->file_sent = 0;
+    stream->file_read = 0;
+    stream->file_provided = 0;   /* Reset EOF tracking */
+    stream->eof_flag_set = false;
+    stream->acked_offset = 0;
     stream->is_file_stream = true;
 
     /* Seek to range start */
     fseek(file, (long)range_start, SEEK_SET);
 
-    /* Build Content-Range header */
-    char content_range[64];
-    snprintf(content_range, sizeof(content_range), "bytes %lld-%lld/%lld",
+    /* Build Content-Range header - use stream's persistent buffer to avoid use-after-free
+     * nghttp3 may reference these pointers after function returns */
+    snprintf(stream->content_range_str, sizeof(stream->content_range_str),
+             "bytes %lld-%lld/%lld",
              (long long)range_start, (long long)range_end, (long long)file_size);
 
-    char content_length_str[32];
-    snprintf(content_length_str, sizeof(content_length_str), "%lld",
-             (long long)content_length);
+    snprintf(stream->content_length_str, sizeof(stream->content_length_str),
+             "%lld", (long long)content_length);
+
+    /* CORS origin from config */
+    const char *origin = g_config.cors_origin[0] ? g_config.cors_origin : "*";
 
     /* Send 206 Partial Content headers */
     const char *headers[][2] = {
         {"content-type", content_type},
-        {"content-length", content_length_str},
-        {"content-range", content_range},
+        {"content-length", stream->content_length_str},
+        {"content-range", stream->content_range_str},
         {"accept-ranges", "bytes"},
+        {"access-control-allow-origin", origin},
+        {"access-control-allow-credentials", "true"},
+        {"access-control-expose-headers", "Content-Length, Content-Range, Accept-Ranges"},
+        {"vary", "Origin"},
         {NULL, NULL}
     };
 
     if (quic_http3_send_headers(stream, 206, headers) < 0) {
         /* Cleanup on header send failure */
         fclose(file);
-        free(stream->chunk_buf);
+        quic_cleanup_file_stream_buffers(stream);
         stream->file_handle = NULL;
-        stream->chunk_buf = NULL;
         stream->is_file_stream = false;
         return -1;
     }
@@ -588,21 +597,21 @@ int http3_send_file(quic_stream_t *stream, const char *path,
         else if (strcmp(ext, ".png") == 0) content_type = "image/png";
     }
 
-    /* Allocate chunk buffer for async streaming */
-    stream->chunk_buf = malloc(QUIC_FILE_CHUNK_SIZE);
-    if (!stream->chunk_buf) {
+    /* Allocate double buffers for async streaming */
+    if (quic_init_file_stream_buffers(stream) < 0) {
         fclose(file);
         return quic_http3_send_error(stream, 500, "Memory allocation failed");
     }
-    stream->chunk_buf_size = QUIC_FILE_CHUNK_SIZE;
-    stream->chunk_data_len = 0;
-    stream->chunk_offset = 0;
 
     /* Store file handle and metadata in stream for async reading */
     stream->file_handle = file;
     stream->file_offset = offset;
     stream->file_length = length;
     stream->file_sent = 0;
+    stream->file_read = 0;
+    stream->file_provided = 0;
+    stream->eof_flag_set = false;
+    stream->acked_offset = 0;
     stream->is_file_stream = true;
 
     /* Seek to offset */
@@ -615,19 +624,25 @@ int http3_send_file(quic_stream_t *stream, const char *path,
     snprintf(content_length_str, sizeof(content_length_str), "%lld",
              (long long)length);
 
+    /* CORS origin from config */
+    const char *origin = g_config.cors_origin[0] ? g_config.cors_origin : "*";
+
     const char *headers[][2] = {
         {"content-type", content_type},
         {"content-length", content_length_str},
         {"accept-ranges", "bytes"},
+        {"access-control-allow-origin", origin},
+        {"access-control-allow-credentials", "true"},
+        {"access-control-expose-headers", "Content-Length, Accept-Ranges"},
+        {"vary", "Origin"},
         {NULL, NULL}
     };
 
     if (quic_http3_send_headers(stream, 200, headers) < 0) {
         /* Cleanup on header send failure */
         fclose(file);
-        free(stream->chunk_buf);
+        quic_cleanup_file_stream_buffers(stream);
         stream->file_handle = NULL;
-        stream->chunk_buf = NULL;
         stream->is_file_stream = false;
         return -1;
     }
