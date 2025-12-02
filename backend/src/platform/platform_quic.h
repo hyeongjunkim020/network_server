@@ -158,6 +158,10 @@ struct quic_stream_s {
     /* GREASE stream tracking (RFC 9114 - silently discard) */
     bool is_grease_stream;
 
+    /* Idle stream timeout tracking (30 seconds default) */
+    time_t last_activity;            /* Last data transfer timestamp */
+    bool marked_for_cleanup;         /* Cleanup pending flag */
+
     /* Linked list for connection's streams */
     quic_stream_t *next;
 };
@@ -446,6 +450,22 @@ int quic_init_file_stream_buffers(quic_stream_t *stream);
  * @param stream Stream to cleanup buffers for
  */
 void quic_cleanup_file_stream_buffers(quic_stream_t *stream);
+
+/**
+ * Cleanup idle file streams on a connection
+ * Closes streams that haven't had activity for timeout_sec seconds
+ * @param conn Connection to check
+ * @param timeout_sec Idle timeout in seconds (default: 30)
+ * @return Number of streams cleaned up
+ */
+int quic_cleanup_idle_streams(quic_connection_t *conn, int timeout_sec);
+
+/**
+ * Update stream activity timestamp
+ * Should be called when data is transferred on the stream
+ * @param stream Stream to update
+ */
+void quic_update_stream_activity(quic_stream_t *stream);
 
 /* ============================================
  * Utility Functions

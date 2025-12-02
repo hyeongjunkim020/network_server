@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { videoAPI, watchHistoryAPI } from '../services/api';
+import { videoAPI, watchHistoryAPI, cancelVideoRequest } from '../services/api';
 import CONFIG from '../config';
 import ContinueWatchingModal from './ContinueWatchingModal';
 
@@ -131,6 +131,8 @@ const VideoPlayer = () => {
   const [volumeHovered, setVolumeHovered] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [useQuic, setUseQuic] = useState(!!CONFIG.QUIC_URL);
+  const [quicRetryCount, setQuicRetryCount] = useState(0);
+  const MAX_QUIC_RETRIES = 2;
 
   // QUIC 우선 시도, 실패 시 TCP 폴백
   const getStreamUrl = () => {
@@ -145,6 +147,13 @@ const VideoPlayer = () => {
 
   const sourceUrl = getStreamUrl();
 
+  // 프리뷰 비디오용 TCP URL (QUIC 리소스 경쟁 방지)
+  const getPreviewStreamUrl = () => {
+    if (!video) return '';
+    // 프리뷰는 항상 TCP 사용 - 메인 비디오만 QUIC 사용
+    return `${CONFIG.API_BASE_URL}/${video.file_path}`;
+  };
+
   useEffect(() => {
     const loadVideo = async () => {
       try {
@@ -157,6 +166,11 @@ const VideoPlayer = () => {
           setError('비디오를 찾을 수 없습니다.');
         }
       } catch (err) {
+        // 취소된 요청은 에러로 처리하지 않음 (컴포넌트 언마운트 시)
+        if (err.name === 'CanceledError' || err.code === 'ERR_CANCELED') {
+          console.log('[VideoPlayer] 요청 취소됨 (정상)');
+          return;
+        }
         console.error('영상 로딩 오류:', err);
         setError('서버와 연결할 수 없습니다.');
       } finally {
@@ -169,6 +183,27 @@ const VideoPlayer = () => {
     return () => {
       clearInterval(saveIntervalRef.current);
       clearTimeout(hideControlsRef.current);
+
+      // API 요청 취소
+      cancelVideoRequest();
+
+      // 비디오 스트림 명시적 정리 - QUIC 스트림 pending 방지
+      if (videoRef.current) {
+        // 시청 위치 저장
+        persistPosition(videoRef.current.currentTime || 0);
+        // 재생 중지 및 스트림 해제
+        videoRef.current.pause();
+        videoRef.current.src = '';
+        videoRef.current.load();  // 버퍼 해제, 브라우저가 RESET_STREAM 전송
+        console.log('[VideoPlayer] 메인 비디오 스트림 정리 완료');
+      }
+
+      // 프리뷰 비디오 스트림 정리
+      if (previewVideoRef.current) {
+        previewVideoRef.current.src = '';
+        previewVideoRef.current.load();
+        console.log('[VideoPlayer] 프리뷰 비디오 스트림 정리 완료');
+      }
     };
   }, [id]);
 
@@ -263,9 +298,10 @@ const VideoPlayer = () => {
 
   useEffect(() => {
     if (!previewVideoRef.current || !video) return;
-    previewVideoRef.current.src = sourceUrl;
+    // 프리뷰는 TCP 사용 (QUIC 스트림 경쟁 방지)
+    previewVideoRef.current.src = getPreviewStreamUrl();
     previewVideoRef.current.load();
-  }, [video, sourceUrl]);
+  }, [video]);
 
   // 전체화면 상태 감지
   useEffect(() => {
@@ -448,11 +484,21 @@ const VideoPlayer = () => {
     setUserChoice('start-over');
   };
 
-  // QUIC 스트리밍 실패 시 TCP로 폴백
+  // QUIC 스트리밍 실패 시 재시도 후 TCP로 폴백
   const handleVideoError = (e) => {
     if (useQuic && CONFIG.QUIC_URL) {
-      console.warn('[VideoPlayer] QUIC 스트리밍 실패, TCP로 폴백:', e);
-      setUseQuic(false);
+      if (quicRetryCount < MAX_QUIC_RETRIES) {
+        console.warn(`[VideoPlayer] QUIC 재시도 ${quicRetryCount + 1}/${MAX_QUIC_RETRIES}`);
+        setQuicRetryCount(prev => prev + 1);
+        // 비디오 리로드
+        if (videoRef.current) {
+          videoRef.current.load();
+        }
+      } else {
+        console.warn('[VideoPlayer] QUIC 최대 재시도 초과, TCP로 폴백');
+        setUseQuic(false);
+        setQuicRetryCount(0);
+      }
     } else {
       console.error('[VideoPlayer] 비디오 로드 실패:', e);
       setError('비디오를 재생할 수 없습니다.');

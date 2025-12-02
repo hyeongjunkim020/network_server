@@ -37,14 +37,24 @@ if /I "%BUILD_TYPE%"=="dev" (
 
 set "EXECUTABLE=%BUILD_DIR%\%CONFIG%\ott_server.exe"
 
-REM Build if executable doesn't exist or source is newer
+REM Always run build (CMake will skip if up-to-date)
+echo [Info] Running build...
+call build.bat %BUILD_TYPE% "" %CMAKE_OPTS%
+if errorlevel 1 (
+    echo [Error] Build failed!
+    pause
+    exit /b 1
+)
+
+REM Check if executable exists after build
+echo [Info] Looking for: %EXECUTABLE%
 if not exist "%EXECUTABLE%" (
-    echo [Info] Executable not found. Building...
-    call build.bat %BUILD_TYPE% "" %CMAKE_OPTS%
-    if errorlevel 1 (
-        echo [Error] Build failed!
-        exit /b 1
-    )
+    echo [Error] Executable not found at: %EXECUTABLE%
+    echo.
+    echo [Debug] Checking build directory contents:
+    dir /s /b "%BUILD_DIR%\*.exe" 2>nul
+    pause
+    exit /b 1
 )
 
 REM Run the server
@@ -60,5 +70,10 @@ echo Press Ctrl+C to stop the server
 echo.
 
 "%EXECUTABLE%"
+if errorlevel 1 (
+    echo.
+    echo [Error] Server exited with error code: %errorlevel%
+    pause
+)
 
 endlocal

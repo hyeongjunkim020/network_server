@@ -615,6 +615,9 @@ static int acked_stream_data_offset_cb(ngtcp2_conn *conn, int64_t stream_id,
         return 0;
     }
 
+    /* Update activity timestamp for idle stream detection */
+    quic_update_stream_activity(stream);
+
     int64_t ack_end = (int64_t)offset + (int64_t)datalen;
     if (ack_end > stream->acked_offset) {
         stream->acked_offset = ack_end;
@@ -809,6 +812,10 @@ quic_stream_t* quic_stream_create(quic_connection_t *conn) {
     stream->response_submitted = false;
     stream->is_grease_stream = false;  /* GREASE detection happens in recv_stream_data_cb */
 
+    /* Initialize idle timeout tracking */
+    stream->last_activity = time(NULL);
+    stream->marked_for_cleanup = false;
+
     /* Add to connection's stream list */
     stream->next = conn->streams;
     conn->streams = stream;
@@ -960,6 +967,60 @@ static void quic_file_stream_cleanup(quic_stream_t *stream) {
     stream->eof_flag_set = false;
     stream->acked_offset = 0;
     stream->is_file_stream = false;
+}
+
+/* Update stream activity timestamp */
+void quic_update_stream_activity(quic_stream_t *stream) {
+    if (stream) {
+        stream->last_activity = time(NULL);
+    }
+}
+
+/* Cleanup idle file streams on a connection
+ * Returns number of streams cleaned up
+ */
+int quic_cleanup_idle_streams(quic_connection_t *conn, int timeout_sec) {
+    if (!conn) return 0;
+
+    time_t now = time(NULL);
+    int cleaned = 0;
+    quic_stream_t *stream = conn->streams;
+
+    while (stream) {
+        /* Only check active file streams */
+        if (stream->is_file_stream &&
+            stream->state == QUIC_STREAM_STATE_OPEN &&
+            stream->last_activity > 0 &&
+            (now - stream->last_activity) > timeout_sec) {
+
+            printf("[QUIC] Idle stream detected: %lld (inactive %lds, provided=%lld/%lld)\n",
+                   (long long)stream->stream_id,
+                   (long)(now - stream->last_activity),
+                   (long long)stream->file_provided,
+                   (long long)stream->file_length);
+
+            /* Shutdown stream write direction */
+            if (conn->http3_conn) {
+                nghttp3_conn_shutdown_stream_write(conn->http3_conn, stream->stream_id);
+            }
+            if (conn->conn) {
+                ngtcp2_conn_shutdown_stream_write(conn->conn, 0, stream->stream_id,
+                                                  NGHTTP3_H3_REQUEST_CANCELLED);
+            }
+
+            /* Cleanup file resources */
+            quic_file_stream_cleanup(stream);
+            stream->state = QUIC_STREAM_STATE_CLOSED;
+            stream->marked_for_cleanup = true;
+            cleaned++;
+
+            printf("[QUIC] Idle stream %lld cleaned up successfully\n",
+                   (long long)stream->stream_id);
+        }
+        stream = stream->next;
+    }
+
+    return cleaned;
 }
 
 static void quic_stream_destroy(quic_stream_t *stream) {
@@ -1843,6 +1904,12 @@ int quic_server_process_events(quic_server_t *server, int timeout_ms) {
                         quic_connection_close(conn, 0);
                         should_remove = true;
                     }
+                }
+
+                /* Cleanup idle file streams (30 second timeout) */
+                int cleaned = quic_cleanup_idle_streams(conn, 30);
+                if (cleaned > 0) {
+                    printf("[QUIC] Cleaned up %d idle file stream(s) on connection\n", cleaned);
                 }
             }
 

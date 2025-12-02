@@ -18,6 +18,9 @@
 /* Maximum request body size */
 #define MAX_REQUEST_BODY (10 * 1024 * 1024)  /* 10MB */
 
+/* Maximum concurrent file streams per connection */
+#define MAX_CONCURRENT_FILE_STREAMS 3
+
 /* Forward declarations of static functions */
 static void http3_handle_api_request(quic_connection_t *conn,
                                      quic_stream_t *stream,
@@ -472,6 +475,23 @@ int http3_send_json(quic_stream_t *stream, int status, const char *json) {
 /* Send file with Range support (206 Partial Content) */
 int http3_send_file_range(quic_stream_t *stream, const char *path,
                           const char *range_header) {
+    /* Check concurrent file stream limit */
+    if (stream->conn) {
+        int active_file_streams = 0;
+        quic_stream_t *s = stream->conn->streams;
+        while (s) {
+            if (s->is_file_stream && s->state == QUIC_STREAM_STATE_OPEN) {
+                active_file_streams++;
+            }
+            s = s->next;
+        }
+        if (active_file_streams >= MAX_CONCURRENT_FILE_STREAMS) {
+            printf("[HTTP/3] Too many concurrent file streams (%d/%d), rejecting request\n",
+                   active_file_streams, MAX_CONCURRENT_FILE_STREAMS);
+            return quic_http3_send_error(stream, 503, "Too many concurrent streams");
+        }
+    }
+
     FILE *file = fopen(path, "rb");
     if (!file) {
         return quic_http3_send_error(stream, 404, "File not found");
@@ -569,6 +589,23 @@ int http3_send_file_range(quic_stream_t *stream, const char *path,
  */
 int http3_send_file(quic_stream_t *stream, const char *path,
                     int64_t offset, int64_t length) {
+    /* Check concurrent file stream limit */
+    if (stream->conn) {
+        int active_file_streams = 0;
+        quic_stream_t *s = stream->conn->streams;
+        while (s) {
+            if (s->is_file_stream && s->state == QUIC_STREAM_STATE_OPEN) {
+                active_file_streams++;
+            }
+            s = s->next;
+        }
+        if (active_file_streams >= MAX_CONCURRENT_FILE_STREAMS) {
+            printf("[HTTP/3] Too many concurrent file streams (%d/%d), rejecting request\n",
+                   active_file_streams, MAX_CONCURRENT_FILE_STREAMS);
+            return quic_http3_send_error(stream, 503, "Too many concurrent streams");
+        }
+    }
+
     FILE *file = fopen(path, "rb");
     if (!file) {
         return quic_http3_send_error(stream, 404, "File not found");
