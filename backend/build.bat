@@ -1,7 +1,8 @@
 @echo off
 REM ============================================
 REM Simple backend build script
-REM Usage: build.bat [dev|release] [clean]
+REM Usage: build.bat [dev|release] [clean] [cmake_options]
+REM Example: build.bat dev "" -DENABLE_QUIC=ON
 REM ============================================
 
 setlocal
@@ -11,9 +12,14 @@ set "BUILD_TYPE=%~1"
 if "%BUILD_TYPE%"=="" set "BUILD_TYPE=dev"
 
 set "CLEAN=%~2"
+set "CMAKE_OPTS=%~3"
 
-echo [Info] BUILD_TYPE = %BUILD_TYPE%
-echo [Info] CLEAN      = %CLEAN%
+REM Enable QUIC by default
+if "%CMAKE_OPTS%"=="" set "CMAKE_OPTS=-DENABLE_QUIC=ON"
+
+echo [Info] BUILD_TYPE  = %BUILD_TYPE%
+echo [Info] CLEAN       = %CLEAN%
+echo [Info] CMAKE_OPTS  = %CMAKE_OPTS%
 
 REM 2) Check CMake
 where cmake >nul 2>nul
@@ -52,7 +58,8 @@ echo [Configure] Config = %CONFIG%
 cmake -S . -B "%BUILD_DIR%" ^
   -G "Visual Studio 17 2022" -A x64 ^
   -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake ^
-  -DCMAKE_BUILD_TYPE=%CONFIG%
+  -DCMAKE_BUILD_TYPE=%CONFIG% ^
+  %CMAKE_OPTS%
 if errorlevel 1 (
     echo [Error] CMake configure failed.
     exit /b 1
