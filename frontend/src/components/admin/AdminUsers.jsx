@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import AdminNav from './AdminNav';
 import UserModal from './modals/UserModal';
 import ConfirmModal from './modals/ConfirmModal';
@@ -28,9 +28,10 @@ const AdminUsers = () => {
   const [confirmAction, setConfirmAction] = useState(null);
   const [successMessage, setSuccessMessage] = useState('');
 
+  // sessionStorage에서 현재 사용자 정보 가져오기 (HttpOnly 쿠키 기반 인증)
   const currentUser = {
-    user_id: parseInt(localStorage.getItem('userId') || '0'),
-    username: localStorage.getItem('username') || ''
+    user_id: parseInt(sessionStorage.getItem('userId') || '0'),
+    username: sessionStorage.getItem('username') || ''
   };
 
   useEffect(() => {

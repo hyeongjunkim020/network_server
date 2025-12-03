@@ -8,6 +8,10 @@ import VideoPlayer from './components/VideoPlayer';
 import FileManager from './components/FileManager';
 import Upload from './components/Upload';
 
+// Error Boundary 컴포넌트
+import AppErrorBoundary from './components/AppErrorBoundary';
+import PageErrorBoundary from './components/PageErrorBoundary';
+
 // 관리자 컴포넌트
 import AdminRoute from './components/admin/AdminRoute';
 import AdminDashboard from './components/admin/AdminDashboard';
@@ -32,102 +36,122 @@ const LoginRedirect = ({ children }) => {
 
 function App() {
   return (
-    <Router>
-      <Routes>
-        {/* 로그인 페이지 */}
-        <Route
-          path="/"
-          element={
-            <LoginRedirect>
-              <Login />
-            </LoginRedirect>
-          }
-        />
+    <AppErrorBoundary>
+      <Router>
+        <Routes>
+          {/* 로그인 페이지 */}
+          <Route
+            path="/"
+            element={
+              <PageErrorBoundary>
+                <LoginRedirect>
+                  <Login />
+                </LoginRedirect>
+              </PageErrorBoundary>
+            }
+          />
 
-        {/* 회원가입 페이지 */}
-        <Route
-          path="/register"
-          element={
-            <LoginRedirect>
-              <Register />
-            </LoginRedirect>
-          }
-        />
+          {/* 회원가입 페이지 */}
+          <Route
+            path="/register"
+            element={
+              <PageErrorBoundary>
+                <LoginRedirect>
+                  <Register />
+                </LoginRedirect>
+              </PageErrorBoundary>
+            }
+          />
 
-        {/* 비디오 목록 페이지 */}
-        <Route
-          path="/videos"
-          element={
-            <ProtectedRoute>
-              <VideoList />
-            </ProtectedRoute>
-          }
-        />
+          {/* 비디오 목록 페이지 */}
+          <Route
+            path="/videos"
+            element={
+              <PageErrorBoundary>
+                <ProtectedRoute>
+                  <VideoList />
+                </ProtectedRoute>
+              </PageErrorBoundary>
+            }
+          />
 
-        {/* 비디오 플레이어 페이지 */}
-        <Route
-          path="/player/:id"
-          element={
-            <ProtectedRoute>
-              <VideoPlayer />
-            </ProtectedRoute>
-          }
-        />
+          {/* 비디오 플레이어 페이지 */}
+          <Route
+            path="/player/:id"
+            element={
+              <PageErrorBoundary>
+                <ProtectedRoute>
+                  <VideoPlayer />
+                </ProtectedRoute>
+              </PageErrorBoundary>
+            }
+          />
 
-        {/* 파일 관리자 페이지 */}
-        <Route
-          path="/files"
-          element={
-            <ProtectedRoute>
-              <FileManager />
-            </ProtectedRoute>
-          }
-        />
+          {/* 파일 관리자 페이지 */}
+          <Route
+            path="/files"
+            element={
+              <PageErrorBoundary>
+                <ProtectedRoute>
+                  <FileManager />
+                </ProtectedRoute>
+              </PageErrorBoundary>
+            }
+          />
 
-        {/* 업로드 페이지 */}
-        <Route
-          path="/upload"
-          element={
-            <ProtectedRoute>
-              <Upload />
-            </ProtectedRoute>
-          }
-        />
+          {/* 업로드 페이지 */}
+          <Route
+            path="/upload"
+            element={
+              <PageErrorBoundary>
+                <ProtectedRoute>
+                  <Upload />
+                </ProtectedRoute>
+              </PageErrorBoundary>
+            }
+          />
 
-        {/* 관리자 대시보드 */}
-        <Route
-          path="/admin"
-          element={
-            <AdminRoute>
-              <AdminDashboard />
-            </AdminRoute>
-          }
-        />
+          {/* 관리자 대시보드 */}
+          <Route
+            path="/admin"
+            element={
+              <PageErrorBoundary>
+                <AdminRoute>
+                  <AdminDashboard />
+                </AdminRoute>
+              </PageErrorBoundary>
+            }
+          />
 
-        {/* 관리자 - 사용자 관리 */}
-        <Route
-          path="/admin/users"
-          element={
-            <AdminRoute>
-              <AdminUsers />
-            </AdminRoute>
-          }
-        />
+          {/* 관리자 - 사용자 관리 */}
+          <Route
+            path="/admin/users"
+            element={
+              <PageErrorBoundary>
+                <AdminRoute>
+                  <AdminUsers />
+                </AdminRoute>
+              </PageErrorBoundary>
+            }
+          />
 
-        {/* 관리자 - 영상 관리 */}
-        <Route
-          path="/admin/videos"
-          element={
-            <AdminRoute>
-              <AdminVideos />
-            </AdminRoute>
-          }
-        />
+          {/* 관리자 - 영상 관리 */}
+          <Route
+            path="/admin/videos"
+            element={
+              <PageErrorBoundary>
+                <AdminRoute>
+                  <AdminVideos />
+                </AdminRoute>
+              </PageErrorBoundary>
+            }
+          />
 
-        {/* 404 페이지 - 비디오 목록으로 리다이렉트 */}
-        <Route path="*" element={<Navigate to="/videos" replace />} />
-      </Routes>
-    </Router>
+          {/* 404 페이지 - 비디오 목록으로 리다이렉트 */}
+          <Route path="*" element={<Navigate to="/videos" replace />} />
+        </Routes>
+      </Router>
+    </AppErrorBoundary>
   );
 }
 

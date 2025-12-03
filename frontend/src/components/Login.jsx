@@ -88,15 +88,6 @@ const Login = () => {
           )}
         </form>
 
-        <div className="test-accounts">
-          <p>테스트 계정:</p>
-          <ul>
-            <li>admin / admin123</li>
-            <li>user1 / pass123</li>
-            <li>user2 / pass123</li>
-          </ul>
-        </div>
-
         <div className="register-link" style={{ marginTop: '20px', textAlign: 'center' }}>
           <p style={{ color: '#666', marginBottom: '10px' }}>
             계정이 없으신가요?

@@ -1,40 +1,10 @@
-// 인증 서비스 - JWT Token Authentication
-import axios from 'axios';
-import CONFIG from '../config';
-
-// Configure axios defaults
-axios.defaults.headers.common['Content-Type'] = 'application/json';
-
-// Add JWT token to all requests if available
-axios.interceptors.request.use(
-  config => {
-    const token = localStorage.getItem('jwtToken');
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
-    }
-    return config;
-  },
-  error => {
-    return Promise.reject(error);
-  }
-);
-
-// Handle 401 responses globally
-axios.interceptors.response.use(
-  response => response,
-  error => {
-    if (error.response?.status === 401) {
-      // Token expired or invalid
-      logout();
-    }
-    return Promise.reject(error);
-  }
-);
+// 인증 서비스 - HttpOnly Cookie 기반 JWT 인증
+import axiosClient from './axiosClient';
 
 // 로그인
 export const login = async (username, password) => {
   try {
-    const response = await axios.post(`${CONFIG.API_ENDPOINT}/api/login`, {
+    const response = await axiosClient.post('/api/login', {
       username,
       password,
     });
@@ -42,21 +12,20 @@ export const login = async (username, password) => {
     const data = response.data;
 
     if (data.success) {
-      // Store JWT token and user info
-      localStorage.setItem('jwtToken', data.token);
-      localStorage.setItem('userId', data.userId);
-      localStorage.setItem('username', username);
-      localStorage.setItem('sessionId', data.sessionId);
-      localStorage.setItem('isAdmin', data.isAdmin ? 'true' : 'false');
+      // 사용자 정보를 sessionStorage에 저장 (JWT는 HttpOnly 쿠키로 자동 저장됨)
+      sessionStorage.setItem('userId', data.userId);
+      sessionStorage.setItem('username', username);
+      sessionStorage.setItem('sessionId', data.sessionId);
+      sessionStorage.setItem('isAdmin', data.isAdmin ? 'true' : 'false');
 
-      // Decode JWT to get expiration
-      try {
-        const tokenParts = data.token.split('.');
-        const payload = JSON.parse(atob(tokenParts[1]));
-        localStorage.setItem('tokenExpiry', payload.exp);
-      } catch (e) {
-        console.error('토큰 디코딩 오류:', e);
+      // CSRF 토큰 저장 (일반 쿠키 또는 응답 본문에서)
+      if (data.csrfToken) {
+        sessionStorage.setItem('csrfToken', data.csrfToken);
       }
+
+      // 세션 만료 시간 저장 (서버 설정: 24시간)
+      const expiryTime = Date.now() + (24 * 60 * 60 * 1000); // 24시간 후
+      sessionStorage.setItem('sessionExpiry', expiryTime.toString());
 
       return { success: true, user: data };
     }
@@ -72,23 +41,32 @@ export const login = async (username, password) => {
 };
 
 // 로그아웃
-export const logout = () => {
-  localStorage.clear();
+export const logout = async () => {
+  try {
+    // 서버에 로그아웃 요청 (쿠키 삭제를 위해)
+    await axiosClient.post('/api/logout');
+  } catch (error) {
+    // 로그아웃 API 실패해도 클라이언트 정리 진행
+    console.error('로그아웃 API 오류:', error);
+  }
+
+  // 클라이언트 세션 정리
+  sessionStorage.clear();
   window.location.href = '/';
 };
 
-// 인증 상태 확인 - Check JWT token validity
+// 인증 상태 확인 - sessionStorage 기반
 export const isAuthenticated = () => {
-  const token = localStorage.getItem('jwtToken');
-  if (!token) return false;
+  const userId = sessionStorage.getItem('userId');
+  if (!userId) return false;
 
-  // Check token expiration
-  const expiry = localStorage.getItem('tokenExpiry');
+  // 세션 만료 확인
+  const expiry = sessionStorage.getItem('sessionExpiry');
   if (expiry) {
-    const now = Math.floor(Date.now() / 1000);
+    const now = Date.now();
     if (now >= parseInt(expiry)) {
-      // Token expired
-      logout();
+      // 세션 만료
+      sessionStorage.clear();
       return false;
     }
   }
@@ -96,16 +74,14 @@ export const isAuthenticated = () => {
   return true;
 };
 
-// 토큰 유효성 확인 (갱신 기능 제거 - 백엔드 미지원)
+// 세션 유효성 확인 (백엔드 호출 없이 클라이언트 체크)
 export const refreshTokenIfNeeded = async () => {
-  const expiry = localStorage.getItem('tokenExpiry');
+  const expiry = sessionStorage.getItem('sessionExpiry');
   if (!expiry) return false;
 
-  const now = Math.floor(Date.now() / 1000);
-  const timeUntilExpiry = parseInt(expiry) - now;
-
-  // 토큰 만료 시 로그아웃
-  if (timeUntilExpiry <= 0) {
+  const now = Date.now();
+  if (now >= parseInt(expiry)) {
+    // 세션 만료 시 로그아웃
     logout();
     return false;
   }
@@ -115,15 +91,20 @@ export const refreshTokenIfNeeded = async () => {
 
 // 관리자 권한 확인
 export const isAdmin = () => {
-  return localStorage.getItem('isAdmin') === 'true';
+  return sessionStorage.getItem('isAdmin') === 'true';
 };
 
 // 현재 사용자 정보 가져오기
 export const getCurrentUser = () => {
   return {
-    userId: localStorage.getItem('userId'),
-    username: localStorage.getItem('username'),
-    sessionId: localStorage.getItem('sessionId'),
+    userId: sessionStorage.getItem('userId'),
+    username: sessionStorage.getItem('username'),
+    sessionId: sessionStorage.getItem('sessionId'),
     isAdmin: isAdmin(),
   };
+};
+
+// CSRF 토큰 가져오기
+export const getCsrfToken = () => {
+  return sessionStorage.getItem('csrfToken');
 };

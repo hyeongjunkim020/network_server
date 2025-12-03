@@ -1,4 +1,3 @@
-import React from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   UsersIcon,
@@ -14,7 +13,11 @@ import {
 const AdminNav = () => {
   const location = useLocation();
   const navigate = useNavigate();
-  const user = JSON.parse(localStorage.getItem('user') || '{}');
+  // sessionStorage에서 사용자 정보 가져오기 (HttpOnly 쿠키 기반 인증)
+  const user = {
+    username: sessionStorage.getItem('username') || '',
+    isAdmin: sessionStorage.getItem('isAdmin') === 'true'
+  };
 
   const navItems = [
     { path: '/admin', label: '대시보드', icon: ChartBarIcon, exact: true },
@@ -29,9 +32,18 @@ const AdminNav = () => {
     return location.pathname.startsWith(path);
   };
 
-  const handleLogout = () => {
-    localStorage.removeItem('token');
-    localStorage.removeItem('user');
+  const handleLogout = async () => {
+    try {
+      // 서버에 로그아웃 요청 (쿠키 삭제)
+      await fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:19080'}/api/logout`, {
+        method: 'POST',
+        credentials: 'include'
+      });
+    } catch (error) {
+      console.error('로그아웃 API 오류:', error);
+    }
+    // 클라이언트 세션 정리
+    sessionStorage.clear();
     navigate('/');
   };
 
