@@ -11,11 +11,17 @@
 #include <ctype.h>
 #include <openssl/hmac.h>
 #include <openssl/evp.h>
+#include <openssl/rand.h>
+#include <openssl/crypto.h>  // CRYPTO_memcmp for constant-time comparison
 #include <cjson/cJSON.h>
 #include "auth.h"
 #include "database.h"
 #include "config.h"
 #include "platform/platform_fs.h"
+
+/* 로거 카테고리 기본값 설정 */
+#define LOG_CAT_DEFAULT LOG_CAT_AUTH
+#include "logger.h"
 
 // 전역 설정
 server_config_t g_config = {0};
@@ -116,27 +122,18 @@ int hash_password(const char *password, char *hash, size_t hash_size) {
     char salt[64];
     char *result;
     unsigned char random_data[16];
-    FILE *urandom;
 
     if (!password || !hash || hash_size < 61) {
         return -1;
     }
 
-    // salt 생성을 위한 난수 데이터 생성
-    urandom = fopen("/dev/urandom", "rb");
-    if (!urandom) {
-        // 대체 방법: 시간 기반 의사 난수 사용
-        srand((unsigned)time(NULL));
-        for (int i = 0; i < 16; i++) {
-            random_data[i] = (unsigned char)(rand() % 256);
-        }
-    } else {
-        if (fread(random_data, 1, 16, urandom) != 16) {
-            fclose(urandom);
-            fprintf(stderr, "[Error] 난수 데이터 읽기 실패\n");
-            return -1;
-        }
-        fclose(urandom);
+    /* 암호학적으로 안전한 난수 생성 (OpenSSL RAND_bytes)
+     * - 크로스 플랫폼 지원 (Windows, Linux, macOS)
+     * - 플랫폼별 적절한 엔트로피 소스 사용
+     * - /dev/urandom 또는 srand(time()) 같은 취약한 방법 대신 사용 */
+    if (RAND_bytes(random_data, sizeof(random_data)) != 1) {
+        log_error("암호학적 난수 생성 실패 (OpenSSL RAND_bytes)");
+        return -1;
     }
 
     // 설정에서 bcrypt 라운드를 사용하여 salt 생성
@@ -144,14 +141,14 @@ int hash_password(const char *password, char *hash, size_t hash_size) {
                                         (const char *)random_data, 16,
                                         salt, sizeof(salt));
     if (!result) {
-        fprintf(stderr, "[Error] bcrypt salt 생성 실패\n");
+        log_error("bcrypt salt 생성 실패");
         return -1;
     }
 
     // 생성된 salt로 비밀번호 해싱
     result = _crypt_blowfish_rn(password, salt, hash, hash_size);
     if (!result) {
-        fprintf(stderr, "[Error] 비밀번호 해싱 실패\n");
+        log_error("비밀번호 해싱 실패");
         return -1;
     }
 
@@ -169,10 +166,13 @@ int verify_password(const char *password, const char *hash) {
         return 0;
     }
 
-    // $2로 시작하는지 확인 (bcrypt 형식)
+    /* bcrypt 해시 형식 검증 ($2a$, $2b$, $2y$ 형식)
+     * 보안 개선: 평문 비밀번호 비교 제거
+     * - strcmp()는 Timing Attack에 취약
+     * - 평문 저장 허용은 근본적 보안 위험 */
     if (hash[0] != '$' || hash[1] != '2') {
-        // 평문 비밀번호 비교 (초기 설정용)
-        return strcmp(password, hash) == 0 ? 1 : 0;
+        log_warn("비-bcrypt 해시 형식 감지됨. 데이터베이스의 비밀번호 해시를 확인하세요.");
+        return 0;  /* 보안상 무조건 실패 처리 */
     }
 
     // bcrypt로 검증
@@ -181,8 +181,13 @@ int verify_password(const char *password, const char *hash) {
         return 0;
     }
 
-    // 결과와 원본 해시 비교
-    return (strcmp(output, hash) == 0) ? 1 : 0;
+    // 결과와 원본 해시 비교 (Timing Attack 방어를 위한 constant-time 비교)
+    size_t hash_len = strlen(hash);
+    size_t output_len = strlen(output);
+    if (hash_len != output_len) {
+        return 0;  // 길이가 다르면 실패
+    }
+    return (CRYPTO_memcmp(output, hash, hash_len) == 0) ? 1 : 0;
 }
 
 /*
@@ -197,7 +202,7 @@ static int hmac_sha256(const char *key, const char *data, unsigned char *output)
                                   output, &output_len);
 
     if (!result) {
-        fprintf(stderr, "[Error] HMAC-SHA256 계산 실패\n");
+        log_error("HMAC-SHA256 계산 실패");
         return -1;
     }
 
@@ -211,7 +216,7 @@ static int hmac_sha256(const char *key, const char *data, unsigned char *output)
 char* generate_jwt_token(int user_id, int is_admin) {
     char *token = malloc(1024);  // 동적 할당으로 thread-safe 보장
     if (!token) {
-        fprintf(stderr, "[Error] 메모리 할당 실패: JWT token\n");
+        log_error("메모리 할당 실패: JWT token");
         return NULL;
     }
 
@@ -245,7 +250,7 @@ char* generate_jwt_token(int user_id, int is_admin) {
     char data[2048];
     snprintf(data, sizeof(data), "%s.%s", header_b64, payload_b64);
     if (hmac_sha256(g_config.jwt_secret, data, sig_bytes) != 0) {
-        fprintf(stderr, "[Error] JWT 서명 생성 실패\n");
+        log_error("JWT 서명 생성 실패");
         free(token);  // 메모리 해제
         return NULL;
     }
@@ -368,11 +373,13 @@ int validate_jwt_token(const char *token, jwt_token_t *decoded) {
     char *exp_p;
     if ((exp_p = strchr(expected_sig_b64, '=')) != NULL) *exp_p = '\0';
 
-    // 서명 비교
-    if (strcmp(signature, expected_sig_b64) != 0) {
-        fprintf(stderr, "[Error] JWT 서명 검증 실패\n");
-        fprintf(stderr, "Expected: %s\n", expected_sig_b64);
-        fprintf(stderr, "Got: %s\n", signature);
+    // 서명 비교 (Timing Attack 방어를 위한 constant-time 비교)
+    size_t sig_len = strlen(signature);
+    size_t expected_len = strlen(expected_sig_b64);
+    if (sig_len != expected_len || CRYPTO_memcmp(signature, expected_sig_b64, sig_len) != 0) {
+        log_error("JWT 서명 검증 실패");
+        log_debug("Expected: %s", expected_sig_b64);
+        log_debug("Got: %s", signature);
         return -1;
     }
 
@@ -387,7 +394,7 @@ int validate_jwt_token(const char *token, jwt_token_t *decoded) {
     // cJSON을 사용한 JSON 페이로드 파싱
     cJSON *payload_json = cJSON_Parse((const char*)payload_decoded);
     if (!payload_json) {
-        fprintf(stderr, "[Error] JWT 페이로드 JSON 파싱 실패\n");
+        log_error("JWT 페이로드 JSON 파싱 실패");
         return -1;
     }
 
@@ -421,7 +428,7 @@ int validate_jwt_token(const char *token, jwt_token_t *decoded) {
 
     // 만료 확인
     if (decoded->expires_at < time(NULL)) {
-        fprintf(stderr, "[Error] JWT 토큰이 만료되었습니다\n");
+        log_debug("JWT 토큰이 만료되었습니다");
         return -1;
     }
 
@@ -543,6 +550,11 @@ int is_safe_command_arg(const char *arg) {
  */
 void add_security_headers(char *response, size_t response_size) {
     char security_headers[2048];
+    /* CSP 정책: .env의 CSP_POLICY 사용, 없으면 기본값 */
+    const char *csp = g_config.csp_policy[0] ? g_config.csp_policy :
+                      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                      "img-src 'self' data: blob:; media-src 'self' blob:";
+
     snprintf(security_headers, sizeof(security_headers),
         "X-Content-Type-Options: nosniff\r\n"
         "X-Frame-Options: DENY\r\n"
@@ -550,25 +562,267 @@ void add_security_headers(char *response, size_t response_size) {
         "Strict-Transport-Security: max-age=31536000; includeSubDomains\r\n"
         "Content-Security-Policy: %s\r\n"
         "Referrer-Policy: strict-origin-when-cross-origin\r\n",
-        g_config.cors_origin[0] ? g_config.cors_origin : "default-src 'self'");
+        csp);
+
+    strncat(response, security_headers, response_size - strlen(response) - 1);
+}
+
+/*
+ * CSP nonce 생성 (매 요청마다 고유한 nonce)
+ * 16바이트 암호학적 난수 -> base64 인코딩 (22-24자)
+ */
+int generate_csp_nonce(char *nonce, size_t nonce_size) {
+    if (!nonce || nonce_size < 25) {
+        log_error("CSP nonce 버퍼 크기 부족 (최소 25바이트 필요)");
+        return -1;
+    }
+
+    unsigned char random_bytes[16];  // 128비트 = 16바이트
+    if (RAND_bytes(random_bytes, sizeof(random_bytes)) != 1) {
+        log_error("CSP nonce 생성 실패 (RAND_bytes)");
+        return -1;
+    }
+
+    // base64 인코딩 (16바이트 -> 24자)
+    base64_encode(random_bytes, sizeof(random_bytes), nonce);
+    return 0;
+}
+
+/*
+ * nonce를 포함한 보안 헤더 추가 (CSP에 nonce 적용)
+ * HTML 응답에 사용 - 'unsafe-inline' 대신 'nonce-{값}' 사용
+ */
+void add_security_headers_with_nonce(char *response, size_t response_size, const char *nonce) {
+    char security_headers[2048];
+
+    // nonce가 없으면 기존 함수 사용 (fallback)
+    if (!nonce || strlen(nonce) == 0) {
+        add_security_headers(response, response_size);
+        return;
+    }
+
+    // nonce 기반 CSP 정책 ('unsafe-inline' 제거)
+    snprintf(security_headers, sizeof(security_headers),
+        "X-Content-Type-Options: nosniff\r\n"
+        "X-Frame-Options: DENY\r\n"
+        "X-XSS-Protection: 1; mode=block\r\n"
+        "Strict-Transport-Security: max-age=31536000; includeSubDomains\r\n"
+        "Content-Security-Policy: default-src 'self'; "
+            "script-src 'self' 'nonce-%s'; "
+            "style-src 'self' 'nonce-%s'; "
+            "img-src 'self' data: blob:; "
+            "media-src 'self' blob:; "
+            "connect-src 'self' ws: wss:\r\n"
+        "Referrer-Policy: strict-origin-when-cross-origin\r\n",
+        nonce, nonce);
 
     strncat(response, security_headers, response_size - strlen(response) - 1);
 }
 
 /*
  * CORS 헤더 추가
+ * Phase 9.1: 폴백 제거 - 서버 시작 시 CORS_ORIGIN 검증됨
  */
 void add_cors_headers(char *response, size_t response_size) {
+    /* 서버 시작 시 이미 검증되었으므로 폴백 불필요 - 방어적 체크만 유지 */
+    if (!g_config.cors_origin[0]) {
+        log_fatal("CORS_ORIGIN not configured - this should not happen");
+        return;
+    }
+
     char cors_headers[512];
     snprintf(cors_headers, sizeof(cors_headers),
         "Access-Control-Allow-Origin: %s\r\n"
         "Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\n"
-        "Access-Control-Allow-Headers: Content-Type, Authorization\r\n"
+        "Access-Control-Allow-Headers: Content-Type, Authorization, X-CSRF-Token\r\n"
         "Access-Control-Allow-Credentials: true\r\n"
         "Access-Control-Max-Age: 86400\r\n",
-        g_config.cors_origin[0] ? g_config.cors_origin : "*");
+        g_config.cors_origin);  /* Phase 9.1: 폴백 없이 직접 사용 */
 
     strncat(response, cors_headers, response_size - strlen(response) - 1);
+}
+
+/*
+ * CSRF 토큰 생성 (Double Submit Cookie 패턴)
+ * 32바이트 랜덤 값을 hex 문자열로 변환
+ */
+int generate_csrf_token(char *token, size_t token_size) {
+    if (!token || token_size < 65) return -1;
+
+    unsigned char random_bytes[32];
+    if (RAND_bytes(random_bytes, sizeof(random_bytes)) != 1) {
+        log_error("CSRF 토큰 생성 실패");
+        return -1;
+    }
+
+    for (int i = 0; i < 32; i++) {
+        snprintf(token + (i * 2), 3, "%02x", random_bytes[i]);
+    }
+    token[64] = '\0';
+    return 0;
+}
+
+/*
+ * CSRF 토큰 검증 (Double Submit Cookie 패턴)
+ * Cookie의 csrf_token과 헤더의 X-CSRF-Token 비교
+ */
+int verify_csrf_token(const char *cookie_token, const char *header_token) {
+    if (!cookie_token || !header_token) return 0;
+
+    size_t cookie_len = strlen(cookie_token);
+    size_t header_len = strlen(header_token);
+
+    if (cookie_len != header_len || cookie_len == 0) return 0;
+
+    // Constant-time 비교로 타이밍 공격 방어
+    return (CRYPTO_memcmp(cookie_token, header_token, cookie_len) == 0) ? 1 : 0;
+}
+
+/*
+ * Set-Cookie 헤더로 JWT 쿠키 설정
+ * HttpOnly, Secure, SameSite=Strict 속성 포함
+ */
+void add_jwt_cookie_header(char *response, size_t response_size, const char *token, int max_age) {
+    char cookie_header[1024];
+
+    // 개발 환경에서는 Secure 생략 (localhost용)
+    // 프로덕션에서는 HTTPS 필수이므로 Secure 추가
+    snprintf(cookie_header, sizeof(cookie_header),
+        "Set-Cookie: jwt=%s; HttpOnly; SameSite=Strict; Path=/; Max-Age=%d\r\n",
+        token, max_age);
+
+    strncat(response, cookie_header, response_size - strlen(response) - 1);
+}
+
+/*
+ * Set-Cookie 헤더로 CSRF 토큰 쿠키 설정
+ * JavaScript에서 읽을 수 있도록 HttpOnly 미포함
+ */
+void add_csrf_cookie_header(char *response, size_t response_size, const char *token, int max_age) {
+    char cookie_header[512];
+
+    snprintf(cookie_header, sizeof(cookie_header),
+        "Set-Cookie: csrf_token=%s; SameSite=Strict; Path=/; Max-Age=%d\r\n",
+        token, max_age);
+
+    strncat(response, cookie_header, response_size - strlen(response) - 1);
+}
+
+/*
+ * 쿠키 삭제용 Set-Cookie 헤더 추가 (로그아웃 시)
+ */
+void add_clear_cookies_header(char *response, size_t response_size) {
+    const char *clear_headers =
+        "Set-Cookie: jwt=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0\r\n"
+        "Set-Cookie: csrf_token=; SameSite=Strict; Path=/; Max-Age=0\r\n";
+
+    strncat(response, clear_headers, response_size - strlen(response) - 1);
+}
+
+/*
+ * Cookie 헤더에서 특정 쿠키 값 추출
+ */
+int extract_cookie_value(const char *cookie_header, const char *cookie_name,
+                         char *value, size_t value_size) {
+    if (!cookie_header || !cookie_name || !value) return -1;
+
+    // "cookie_name=" 패턴 검색
+    char pattern[128];
+    snprintf(pattern, sizeof(pattern), "%s=", cookie_name);
+
+    const char *start = strstr(cookie_header, pattern);
+    if (!start) return -1;
+
+    start += strlen(pattern);
+
+    // 세미콜론 또는 문자열 끝까지 값 복사
+    size_t i = 0;
+    while (start[i] != '\0' && start[i] != ';' && start[i] != ' ' && i < value_size - 1) {
+        value[i] = start[i];
+        i++;
+    }
+    value[i] = '\0';
+
+    return (i > 0) ? 0 : -1;
+}
+
+/* 사용 중인 .env 파일 경로를 기억해서 JWT_SECRET 저장 시 동일 파일을 갱신 */
+static char g_env_path[512] = ".env";
+
+/*
+ * JWT_SECRET 자동 생성 (Phase 1.5)
+ * 48바이트 난수 → 64자 base64 문자열
+ */
+static int generate_jwt_secret_auto(char *buffer, size_t buffer_size) {
+    unsigned char random_bytes[48];  // 48바이트 → 64자 base64 출력
+
+    if (buffer_size < 65) {
+        log_error("JWT_SECRET 버퍼가 너무 작습니다");
+        return -1;
+    }
+
+    if (RAND_bytes(random_bytes, sizeof(random_bytes)) != 1) {
+        log_error("JWT_SECRET 생성을 위한 난수 생성 실패 (OpenSSL RAND_bytes)");
+        return -1;
+    }
+
+    // base64 인코딩 (기존 함수 활용)
+    base64_encode(random_bytes, sizeof(random_bytes), buffer);
+
+    return 0;
+}
+
+/*
+ * .env 파일에 JWT_SECRET 저장 (Phase 1.5)
+ * 기존 파일 내용을 읽고, JWT_SECRET 라인을 추가/업데이트
+ */
+static int save_jwt_secret_to_env(const char *env_path, const char *jwt_secret) {
+    const char *path = (env_path && env_path[0]) ? env_path : ".env";
+
+    FILE *env_file = fopen(path, "r");
+    if (!env_file) {
+        // 파일이 없으면 새로 생성하여 추가
+        env_file = fopen(path, "w");
+        if (!env_file) {
+            log_error(".env 파일 생성 실패");
+            return -1;
+        }
+        fprintf(env_file, "# Auto-generated JWT_SECRET\n");
+        fprintf(env_file, "JWT_SECRET=%s\n", jwt_secret);
+        fclose(env_file);
+        return 0;
+    }
+
+    // 기존 파일 내용 읽기
+    char content[16384] = {0};  // 최대 16KB
+    size_t total_read = 0;
+    size_t bytes_read;
+    while ((bytes_read = fread(content + total_read, 1, sizeof(content) - total_read - 1, env_file)) > 0) {
+        total_read += bytes_read;
+        if (total_read >= sizeof(content) - 1) break;
+    }
+    content[total_read] = '\0';
+    fclose(env_file);
+
+    // JWT_SECRET 라인이 이미 있는지 확인
+    char *jwt_line = strstr(content, "JWT_SECRET=");
+    if (jwt_line) {
+        // 이미 존재하면 덮어쓰지 않음 (비어있는 경우만 처리됨)
+        return 0;
+    }
+
+    // JWT_SECRET 추가
+    env_file = fopen(path, "a");
+    if (!env_file) {
+        log_error(".env 파일 열기 실패");
+        return -1;
+    }
+
+    fprintf(env_file, "\n# Auto-generated JWT_SECRET (서버 첫 시작 시 자동 생성됨)\n");
+    fprintf(env_file, "JWT_SECRET=%s\n", jwt_secret);
+    fclose(env_file);
+
+    return 0;
 }
 
 /*
@@ -578,18 +832,35 @@ int load_env_config(void) {
     // 설정 초기화
     memset(&g_config, 0, sizeof(g_config));
 
-    // .env 파일 불러오기 시도
-    FILE *env_file = fopen(".env", "r");
+    /* .env 파일 검색: 1) 현재 디렉터리 2) backend/.env (루트에서 실행하는 경우) */
+    const char *env_candidates[] = {".env", "backend/.env", "../backend/.env", NULL};
+    FILE *env_file = NULL;
+    const char *found_env_path = NULL;
+
+    for (int i = 0; env_candidates[i]; i++) {
+        env_file = fopen(env_candidates[i], "r");
+        if (env_file) {
+            found_env_path = env_candidates[i];
+            break;
+        }
+    }
+
     if (!env_file) {
+        /* 로거 초기화 전이므로 fprintf 유지 */
         fprintf(stderr, "[Error] .env 파일을 찾을 수 없습니다\n");
+        fprintf(stderr, "실행 디렉터리(%s) 기준 .env 또는 backend/.env를 찾지 못했습니다\n", ".");
         fprintf(stderr, "필요한 설정이 포함된 .env 파일이 있는지 확인하세요\n");
         return -1;
     }
 
+    /* 사용 중인 .env 경로 저장 (JWT_SECRET 자동 저장 시 동일 파일 사용) */
+    strncpy(g_env_path, found_env_path, sizeof(g_env_path) - 1);
+    g_env_path[sizeof(g_env_path) - 1] = '\0';
+
     char env_dir[512] = {0};
-    char env_path[512];
-    if (platform_get_absolute_path(".env", env_path, sizeof(env_path)) == 0) {
-        strncpy(env_dir, env_path, sizeof(env_dir) - 1);
+    char env_path_buf[512];
+    if (platform_get_absolute_path(g_env_path, env_path_buf, sizeof(env_path_buf)) == 0) {
+        strncpy(env_dir, env_path_buf, sizeof(env_dir) - 1);
         env_dir[sizeof(env_dir) - 1] = '\0';
         char *forward = strrchr(env_dir, '/');
         char *back = strrchr(env_dir, '\\');
@@ -643,12 +914,10 @@ int load_env_config(void) {
                 strncpy(g_config.thumbnail_dir, value, sizeof(g_config.thumbnail_dir) - 1);
             } else if (strcmp(key, "CORS_ORIGIN") == 0) {
                 strncpy(g_config.cors_origin, value, sizeof(g_config.cors_origin) - 1);
+            } else if (strcmp(key, "CSP_POLICY") == 0) {
+                strncpy(g_config.csp_policy, value, sizeof(g_config.csp_policy) - 1);
             } else if (strcmp(key, "SESSION_TIMEOUT") == 0) {
                 g_config.session_timeout = atoi(value);
-            } else if (strcmp(key, "RATE_LIMIT_WINDOW") == 0) {
-                g_config.rate_limit_window = atoi(value);
-            } else if (strcmp(key, "RATE_LIMIT_MAX_REQUESTS") == 0) {
-                g_config.rate_limit_max = atoi(value);
             } else if (strcmp(key, "FFMPEG_PATH") == 0) {
                 strncpy(g_config.ffmpeg_path, value, sizeof(g_config.ffmpeg_path) - 1);
             } else if (strcmp(key, "FFPROBE_PATH") == 0) {
@@ -678,6 +947,30 @@ int load_env_config(void) {
                 g_config.quic_enable_migration = (strcmp(value, "true") == 0 || strcmp(value, "1") == 0);
             }
 #endif
+            // Logging 설정
+            if (strcmp(key, "LOG_LEVEL") == 0) {
+                if (strcasecmp(value, "debug") == 0) {
+                    g_config.log_level = 0;  // LOG_LEVEL_DEBUG
+                } else if (strcasecmp(value, "info") == 0) {
+                    g_config.log_level = 1;  // LOG_LEVEL_INFO
+                } else if (strcasecmp(value, "warn") == 0 || strcasecmp(value, "warning") == 0) {
+                    g_config.log_level = 2;  // LOG_LEVEL_WARN
+                } else if (strcasecmp(value, "error") == 0) {
+                    g_config.log_level = 3;  // LOG_LEVEL_ERROR
+                } else if (strcasecmp(value, "fatal") == 0) {
+                    g_config.log_level = 4;  // LOG_LEVEL_FATAL
+                } else if (strcasecmp(value, "none") == 0 || strcasecmp(value, "off") == 0) {
+                    g_config.log_level = 5;  // LOG_LEVEL_NONE
+                } else {
+                    g_config.log_level = DEFAULT_LOG_LEVEL;
+                }
+            } else if (strcmp(key, "LOG_FILE") == 0) {
+                strncpy(g_config.log_file, value, sizeof(g_config.log_file) - 1);
+            } else if (strcmp(key, "LOG_MAX_SIZE") == 0) {
+                g_config.log_max_size = (size_t)atoll(value);
+            } else if (strcmp(key, "LOG_BACKUP_COUNT") == 0) {
+                g_config.log_backup_count = atoi(value);
+            }
         }
     }
     fclose(env_file);
@@ -685,6 +978,7 @@ int load_env_config(void) {
     normalize_directory_path(g_config.db_path, sizeof(g_config.db_path), env_dir, DEFAULT_DB_PATH);
     normalize_directory_path(g_config.upload_dir, sizeof(g_config.upload_dir), env_dir, DEFAULT_UPLOAD_DIR);
     normalize_directory_path(g_config.thumbnail_dir, sizeof(g_config.thumbnail_dir), env_dir, DEFAULT_THUMBNAIL_DIR);
+    normalize_directory_path(g_config.temp_upload_dir, sizeof(g_config.temp_upload_dir), env_dir, DEFAULT_TEMP_UPLOAD_DIR);  // Phase 5.3
 
 #ifdef ENABLE_QUIC
     // QUIC 인증서 경로 정규화
@@ -701,9 +995,44 @@ int load_env_config(void) {
     }
 #endif
 
-    // 필수 설정 검증
+    // Logging 경로 정규화 및 기본값 설정
+    if (g_config.log_file[0] != '\0') {
+        normalize_directory_path(g_config.log_file, sizeof(g_config.log_file), env_dir, NULL);
+    } else {
+        normalize_directory_path(g_config.log_file, sizeof(g_config.log_file), env_dir, DEFAULT_LOG_FILE);
+    }
+    if (g_config.log_max_size == 0) {
+        g_config.log_max_size = DEFAULT_LOG_MAX_SIZE;
+    }
+    if (g_config.log_backup_count == 0) {
+        g_config.log_backup_count = DEFAULT_LOG_BACKUP_COUNT;
+    }
+
+    // 필수 설정 검증 및 JWT_SECRET 자동 생성 (Phase 1.5)
     if (strlen(g_config.jwt_secret) == 0) {
-        fprintf(stderr, "[Error] JWT_SECRET이 설정되지 않았습니다\n");
+        printf("[보안] JWT_SECRET이 설정되지 않았습니다. 자동 생성합니다...\n");
+
+        if (generate_jwt_secret_auto(g_config.jwt_secret, sizeof(g_config.jwt_secret)) != 0) {
+            fprintf(stderr, "[Error] JWT_SECRET 자동 생성 실패\n");
+            return -1;
+        }
+
+        // .env 파일에 저장
+        if (save_jwt_secret_to_env(g_env_path, g_config.jwt_secret) == 0) {
+            printf("[보안] JWT_SECRET을 .env 파일에 저장했습니다\n");
+        } else {
+            printf("[경고] JWT_SECRET을 .env에 저장하지 못했습니다 (메모리에만 유지)\n");
+        }
+
+        printf("[보안] 생성된 JWT_SECRET 길이: %zu자\n", strlen(g_config.jwt_secret));
+    }
+
+    // Phase 9.1: CORS_ORIGIN 필수 검증 - 미설정 시 서버 시작 차단
+    if (!g_config.cors_origin[0]) {
+        fprintf(stderr, "[CRITICAL] CORS_ORIGIN is not configured in .env\n");
+        fprintf(stderr, "[CRITICAL] Please set CORS_ORIGIN to your frontend URL\n");
+        fprintf(stderr, "[CRITICAL] Example: CORS_ORIGIN=http://localhost:5173\n");
+        fprintf(stderr, "[CRITICAL] Server cannot start without CORS configuration.\n");
         return -1;
     }
 
@@ -747,9 +1076,22 @@ int load_env_config(void) {
 int create_session(int user_id, int is_admin, const char *ip_address, session_t *session) {
     if (!session) return -1;
 
-    // 간단한 세션 ID 생성
-    snprintf(session->session_id, sizeof(session->session_id),
-             "%d_%ld_%d", user_id, (long)time(NULL), rand());
+    // 암호학적으로 안전한 세션 ID 생성 (OpenSSL RAND_bytes)
+    unsigned char random_bytes[32];
+    if (RAND_bytes(random_bytes, sizeof(random_bytes)) != 1) {
+        LOG_ERROR(LOG_CAT_SESSION, "세션 ID 생성을 위한 난수 생성 실패");
+        return -1;
+    }
+
+    // 32바이트 → 64자 hex 문자열로 변환
+    char hex_id[65];
+    for (int i = 0; i < 32; i++) {
+        snprintf(hex_id + (i * 2), 3, "%02x", random_bytes[i]);
+    }
+    hex_id[64] = '\0';
+
+    strncpy(session->session_id, hex_id, sizeof(session->session_id) - 1);
+    session->session_id[sizeof(session->session_id) - 1] = '\0';
 
     session->user_id = user_id;
     session->is_admin = is_admin;

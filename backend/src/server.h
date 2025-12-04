@@ -124,4 +124,14 @@ void url_decode_safe(char *dst, const char *src, size_t dst_size);
 int validate_file_path(const char *base_dir, const char *requested_path,
                       char *safe_path, size_t safe_path_size);
 
+/* ========== Phase 5.6: 스레드 풀 접근 함수 ========== */
+#include "thread_pool.h"
+
+/**
+ * 서버 스레드 풀 getter (외부 모듈에서 비동기 작업 제출용)
+ *
+ * @return 스레드 풀 포인터, 초기화 전이면 NULL
+ */
+thread_pool_t* get_server_thread_pool(void);
+
 #endif // SERVER_H

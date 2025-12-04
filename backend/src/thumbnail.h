@@ -45,4 +45,46 @@ int generate_thumbnail_auto(const char *video_path, const char *thumbnail_dir);
  */
 int generate_thumbnails_batch(const char *video_dir, const char *thumbnail_dir);
 
+/* ========== Phase 5.6: 비동기 썸네일 생성 ========== */
+
+/**
+ * 썸네일 생성 작업 컨텍스트 (비동기용)
+ */
+typedef struct thumbnail_task_s {
+    char *video_path;       // 동적 할당
+    char *thumbnail_dir;    // 동적 할당
+    int video_id;           // DB 업데이트용
+
+    // 완료 콜백 (선택사항)
+    void (*on_complete)(int video_id, int success, const char *thumbnail_path);
+} thumbnail_task_t;
+
+/**
+ * 썸네일 작업 구조체 생성
+ *
+ * @param video_path 비디오 파일 경로
+ * @param thumbnail_dir 썸네일 저장 디렉토리
+ * @param video_id 데이터베이스 비디오 ID
+ * @return 새로 생성된 작업 구조체, 실패 시 NULL
+ */
+thumbnail_task_t* thumbnail_task_create(const char *video_path, const char *thumbnail_dir, int video_id);
+
+/**
+ * 썸네일 작업 구조체 해제
+ *
+ * @param task 해제할 작업 구조체
+ */
+void thumbnail_task_destroy(thumbnail_task_t *task);
+
+/**
+ * 비동기 썸네일 생성 제출 (스레드 풀 사용)
+ * 즉시 반환되며, 백그라운드에서 썸네일을 생성
+ *
+ * @param video_path 비디오 파일 경로
+ * @param thumbnail_dir 썸네일 저장 디렉토리
+ * @param video_id 데이터베이스 비디오 ID (완료 시 DB 업데이트용)
+ * @return 성공 시 0, 실패 시 -1
+ */
+int submit_thumbnail_generation(const char *video_path, const char *thumbnail_dir, int video_id);
+
 #endif // THUMBNAIL_H

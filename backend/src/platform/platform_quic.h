@@ -138,6 +138,7 @@ struct quic_stream_s {
     char status_str[4];              /* HTTP status code string (e.g., "206") */
     char content_length_str[32];     /* Content-Length value */
     char content_range_str[96];      /* Content-Range value */
+    char csp_header_buffer[512];     /* CSP header with nonce (Phase 8.5) */
 
     /* EOF tracking for accurate Content-Length compliance */
     int64_t file_provided;           /* Bytes passed to ngtcp2/nghttp3 for sending */
@@ -161,6 +162,11 @@ struct quic_stream_s {
     /* Idle stream timeout tracking (30 seconds default) */
     time_t last_activity;            /* Last data transfer timestamp */
     bool marked_for_cleanup;         /* Cleanup pending flag */
+    time_t closed_at;                /* Timestamp when state changed to CLOSED (Phase 6.3) */
+
+    /* Buffer order tracking for deadlock prevention (Phase 6.2) */
+    int next_buffer_to_fill;         /* Next buffer index to fill (0..QUIC_FILE_BUFFER_COUNT-1) */
+    int next_buffer_to_provide;      /* Next buffer index to provide to nghttp3 */
 
     /* Linked list for connection's streams */
     quic_stream_t *next;
@@ -466,6 +472,14 @@ int quic_cleanup_idle_streams(quic_connection_t *conn, int timeout_sec);
  * @param stream Stream to update
  */
 void quic_update_stream_activity(quic_stream_t *stream);
+
+/**
+ * Remove closed zombie streams from connection
+ * Streams must be CLOSED for at least 60 seconds (grace period)
+ * @param conn Connection to cleanup
+ * @return Number of streams removed
+ */
+int quic_connection_cleanup_streams(quic_connection_t *conn);
 
 /* ============================================
  * Utility Functions

@@ -3,6 +3,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* 로거 카테고리 기본값 설정 */
+#define LOG_CAT_DEFAULT LOG_CAT_DB_POOL
+#include "logger.h"
+
 // WAL 모드 및 최적화 설정 적용
 static int configure_connection(sqlite3 *db, const db_pool_config_t *config) {
     char *err_msg = NULL;
@@ -10,7 +14,7 @@ static int configure_connection(sqlite3 *db, const db_pool_config_t *config) {
     // WAL 모드 활성화 (동시 읽기 성능 향상)
     if (config->enable_wal) {
         if (sqlite3_exec(db, "PRAGMA journal_mode=WAL;", NULL, NULL, &err_msg) != SQLITE_OK) {
-            fprintf(stderr, "[DB Pool] WAL 모드 설정 실패: %s\n", err_msg);
+            log_error("[DB Pool] WAL 모드 설정 실패: %s", err_msg);
             sqlite3_free(err_msg);
             return -1;
         }
@@ -45,7 +49,7 @@ static int create_connection(db_pool_t *pool, int index, const db_pool_config_t 
 
     // SQLite 연결 열기
     if (sqlite3_open(pool->db_path, &conn->db) != SQLITE_OK) {
-        fprintf(stderr, "[DB Pool] 연결 %d 생성 실패: %s\n", index, sqlite3_errmsg(conn->db));
+        log_error("[DB Pool] 연결 %d 생성 실패: %s", index, sqlite3_errmsg(conn->db));
         sqlite3_close(conn->db);
         conn->db = NULL;
         return -1;
@@ -72,7 +76,7 @@ static int create_connection(db_pool_t *pool, int index, const db_pool_config_t 
 // DB 풀 생성
 db_pool_t* db_pool_create(const char *db_path, const db_pool_config_t *config) {
     if (!db_path) {
-        fprintf(stderr, "[DB Pool] DB 경로가 NULL입니다\n");
+        log_error("[DB Pool] DB 경로가 NULL입니다");
         return NULL;
     }
 
@@ -93,7 +97,7 @@ db_pool_t* db_pool_create(const char *db_path, const db_pool_config_t *config) {
     // 풀 구조체 할당
     db_pool_t *pool = (db_pool_t*)calloc(1, sizeof(db_pool_t));
     if (!pool) {
-        fprintf(stderr, "[DB Pool] 메모리 할당 실패\n");
+        log_error("[DB Pool] 메모리 할당 실패");
         return NULL;
     }
 
@@ -136,17 +140,17 @@ db_pool_t* db_pool_create(const char *db_path, const db_pool_config_t *config) {
         if (create_connection(pool, i, config) == 0) {
             created++;
         } else {
-            fprintf(stderr, "[DB Pool] 연결 %d 생성 실패\n", i);
+            log_error("[DB Pool] 연결 %d 생성 실패", i);
         }
     }
 
     if (created == 0) {
-        fprintf(stderr, "[DB Pool] 연결을 하나도 생성하지 못했습니다\n");
+        log_error("[DB Pool] 연결을 하나도 생성하지 못했습니다");
         db_pool_destroy(pool);
         return NULL;
     }
 
-    printf("[DB Pool] 생성 완료: %d/%d 연결, WAL 모드 %s\n",
+    log_info("[DB Pool] 생성 완료: %d/%d 연결, WAL 모드 %s",
            created, config->pool_size, config->enable_wal ? "활성" : "비활성");
 
     return pool;
@@ -200,11 +204,14 @@ sqlite3* db_pool_acquire_timeout(db_pool_t *pool, int timeout_ms) {
             }
         }
 
-        // 타임아웃 체크
-        if ((time(NULL) - start_time) * 1000 >= timeout_ms) {
+        /* 타임아웃 체크
+         * 참고: time()은 초 단위 정밀도만 제공
+         * timeout_ms를 초 단위로 변환하여 비교 (밀리초 → 초) */
+        int timeout_sec = (timeout_ms + 999) / 1000;  /* 올림 처리 */
+        if ((time(NULL) - start_time) >= timeout_sec) {
             pool->total_errors++;
             platform_mutex_unlock(&pool->mutex);
-            fprintf(stderr, "[DB Pool] 연결 획득 타임아웃 (%d ms)\n", timeout_ms);
+            log_error("[DB Pool] 연결 획득 타임아웃 (%d ms ≈ %d초)", timeout_ms, timeout_sec);
             return NULL;
         }
 
@@ -235,7 +242,7 @@ int db_pool_release(db_pool_t *pool, sqlite3 *db) {
         if (conn->db == db) {
             // 활성 트랜잭션 체크 및 롤백
             if (sqlite3_get_autocommit(db) == 0) {
-                fprintf(stderr, "[DB Pool] 경고: 활성 트랜잭션 자동 롤백\n");
+                log_error("[DB Pool] 경고: 활성 트랜잭션 자동 롤백");
                 sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
             }
 
@@ -253,7 +260,7 @@ int db_pool_release(db_pool_t *pool, sqlite3 *db) {
     }
 
     platform_mutex_unlock(&pool->mutex);
-    fprintf(stderr, "[DB Pool] 경고: 풀에 속하지 않은 연결 반환 시도\n");
+    log_error("[DB Pool] 경고: 풀에 속하지 않은 연결 반환 시도");
     return -1;
 }
 
@@ -303,7 +310,7 @@ int db_pool_refresh_connection(db_pool_t *pool, int index) {
         return -1;
     }
 
-    printf("[DB Pool] 연결 %d 재생성 완료\n", index);
+    log_info("[DB Pool] 연결 %d 재생성 완료", index);
     return 0;
 }
 
@@ -319,7 +326,7 @@ void db_pool_cleanup_idle(db_pool_t *pool, time_t idle_time) {
 
         if (conn->state == CONN_IDLE && conn->db != NULL) {
             if (now - conn->last_used > idle_time) {
-                printf("[DB Pool] 연결 %d 유휴 시간 초과로 재생성\n", i);
+                log_info("[DB Pool] 연결 %d 유휴 시간 초과로 재생성", i);
                 db_pool_refresh_connection(pool, i);
             }
         }
@@ -363,16 +370,16 @@ void db_pool_print_stats(db_pool_t *pool) {
     int active, idle, error;
     db_pool_get_stats(pool, &active, &idle, &error);
 
-    printf("========== DB Pool 통계 ==========\n");
-    printf("풀 크기: %d\n", pool->pool_size);
-    printf("활성 연결: %d\n", active);
-    printf("대기 연결: %d\n", idle);
-    printf("에러 연결: %d\n", error);
-    printf("총 획득: %d\n", pool->total_acquisitions);
-    printf("총 반환: %d\n", pool->total_releases);
-    printf("총 에러: %d\n", pool->total_errors);
-    printf("대기 횟수: %d\n", pool->wait_count);
-    printf("===================================\n");
+    log_info("========== DB Pool 통계 ==========");
+    log_info("풀 크기: %d", pool->pool_size);
+    log_info("활성 연결: %d", active);
+    log_info("대기 연결: %d", idle);
+    log_info("에러 연결: %d", error);
+    log_info("총 획득: %d", pool->total_acquisitions);
+    log_info("총 반환: %d", pool->total_releases);
+    log_info("총 에러: %d", pool->total_errors);
+    log_info("대기 횟수: %d", pool->wait_count);
+    log_info("===================================");
 }
 
 // 헬스 체크
@@ -418,7 +425,7 @@ int db_pool_rollback_transaction(sqlite3 *db) {
 void db_pool_destroy(db_pool_t *pool) {
     if (!pool) return;
 
-    printf("[DB Pool] 종료 시작...\n");
+    log_info("[DB Pool] 종료 시작...");
 
     // 종료 플래그 설정
     platform_mutex_lock(&pool->mutex);
@@ -434,7 +441,7 @@ void db_pool_destroy(db_pool_t *pool) {
     }
 
     if (pool->active_count > 0) {
-        fprintf(stderr, "[DB Pool] 경고: %d개 연결이 아직 사용 중\n", pool->active_count);
+        log_error("[DB Pool] 경고: %d개 연결이 아직 사용 중", pool->active_count);
     }
 
     // 통계 출력
@@ -456,5 +463,5 @@ void db_pool_destroy(db_pool_t *pool) {
     platform_mutex_destroy(&pool->mutex);
     free(pool);
 
-    printf("[DB Pool] 종료 완료\n");
+    log_info("[DB Pool] 종료 완료");
 }

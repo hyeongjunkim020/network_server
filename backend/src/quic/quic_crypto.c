@@ -11,6 +11,10 @@
 #include <string.h>
 #include <openssl/err.h>
 
+/* 로거 카테고리 기본값 설정 */
+#define LOG_CAT_DEFAULT LOG_CAT_QUIC
+#include "../logger.h"
+
 /* Helper to map TLS app data back to ngtcp2 connection */
 static ngtcp2_conn* quic_crypto_get_conn(ngtcp2_crypto_conn_ref *ref) {
     if (!ref || !ref->user_data) {
@@ -55,14 +59,14 @@ static int alpn_select_callback(SSL *ssl, const unsigned char **out,
 /* Initialize crypto for a QUIC connection */
 int quic_crypto_init(quic_connection_t *conn) {
     if (!conn || !conn->ssl_ctx) {
-        fprintf(stderr, "[QUIC] Invalid connection or SSL context\n");
+        log_error("[QUIC] Invalid connection or SSL context");
         return -1;
     }
 
     /* Create SSL object */
     conn->ssl = SSL_new(conn->ssl_ctx);
     if (!conn->ssl) {
-        fprintf(stderr, "[QUIC] SSL_new failed\n");
+        log_error("[QUIC] SSL_new failed");
         ERR_print_errors_fp(stderr);
         return -1;
     }
@@ -77,7 +81,7 @@ int quic_crypto_init(quic_connection_t *conn) {
 
     /* Configure SSL session for QUIC using ngtcp2 crypto wrapper */
     if (ngtcp2_crypto_ossl_configure_server_session(conn->ssl) != 0) {
-        fprintf(stderr, "[QUIC] Failed to configure server SSL session\n");
+        log_error("[QUIC] Failed to configure server SSL session");
         SSL_free(conn->ssl);
         conn->ssl = NULL;
         return -1;
@@ -109,7 +113,7 @@ int quic_crypto_recv_crypto_data(quic_connection_t *conn,
 
     if (rv != 0) {
         if (rv != NGTCP2_ERR_CRYPTO) {
-            fprintf(stderr, "[QUIC] crypto read/write failed: %s\n",
+            log_error("[QUIC] crypto read/write failed: %s",
                     ngtcp2_strerror(rv));
         }
         return -1;
@@ -202,7 +206,7 @@ int quic_crypto_update_key(quic_connection_t *conn) {
 
     int rv = ngtcp2_conn_initiate_key_update(conn->conn, quic_timestamp());
     if (rv != 0) {
-        fprintf(stderr, "[QUIC] Key update failed: %s\n", ngtcp2_strerror(rv));
+        log_error("[QUIC] Key update failed: %s", ngtcp2_strerror(rv));
         return -1;
     }
 
@@ -227,7 +231,7 @@ static int new_session_callback(SSL *ssl, SSL_SESSION *session) {
     quic_crypto_store_session_ticket(conn, ticket, (size_t)ticket_len);
     OPENSSL_free(ticket);
 
-    printf("[QUIC] Session ticket stored for 0-RTT\n");
+    log_debug("[QUIC] Session ticket stored for 0-RTT");
     return 0;
 }
 
@@ -243,21 +247,21 @@ int quic_crypto_setup_ssl_ctx(SSL_CTX *ctx, const char *cert_path, const char *k
 
     /* Load certificate */
     if (SSL_CTX_use_certificate_chain_file(ctx, cert_path) != 1) {
-        fprintf(stderr, "[QUIC] Failed to load certificate: %s\n", cert_path);
+        log_error("[QUIC] Failed to load certificate: %s", cert_path);
         ERR_print_errors_fp(stderr);
         return -1;
     }
 
     /* Load private key */
     if (SSL_CTX_use_PrivateKey_file(ctx, key_path, SSL_FILETYPE_PEM) != 1) {
-        fprintf(stderr, "[QUIC] Failed to load private key: %s\n", key_path);
+        log_error("[QUIC] Failed to load private key: %s", key_path);
         ERR_print_errors_fp(stderr);
         return -1;
     }
 
     /* Verify key matches certificate */
     if (SSL_CTX_check_private_key(ctx) != 1) {
-        fprintf(stderr, "[QUIC] Private key does not match certificate\n");
+        log_error("[QUIC] Private key does not match certificate");
         return -1;
     }
 

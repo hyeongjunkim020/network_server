@@ -2,6 +2,7 @@
 #define PLATFORM_FS_H
 
 #include <stddef.h>
+#include <string.h>
 
 #ifdef _WIN32
     #include <windows.h>
@@ -14,9 +15,25 @@
     #include <dirent.h>
     #include <stdlib.h>
     #include <limits.h>
+    #include <strings.h>
     #define PATH_SEPARATOR '/'
     #define PATH_SEPARATOR_STR "/"
 #endif
+
+/**
+ * 대소문자 무시 문자열 비교 (플랫폼 독립)
+ *
+ * @param s1 첫 번째 문자열
+ * @param s2 두 번째 문자열
+ * @return 0 동일, <0 s1<s2, >0 s1>s2
+ */
+static inline int platform_strcasecmp(const char *s1, const char *s2) {
+#ifdef _WIN32
+    return _stricmp(s1, s2);
+#else
+    return strcasecmp(s1, s2);
+#endif
+}
 
 /**
  * 상대 경로를 절대 경로로 변환
@@ -100,5 +117,24 @@ int platform_delete_file(const char *path);
  */
 int platform_path_join(const char *path1, const char *path2,
                       char *result, size_t result_size);
+
+/**
+ * 파일 이동 (Phase 5.3)
+ * 같은 파일시스템: rename, 다른 파일시스템: 복사 후 삭제
+ *
+ * @param src_path 원본 파일 경로
+ * @param dest_path 대상 파일 경로
+ * @return 0 성공, -1 실패
+ */
+int platform_move_file(const char *src_path, const char *dest_path);
+
+/**
+ * 파일 복사 (Phase 5.3)
+ *
+ * @param src_path 원본 파일 경로
+ * @param dest_path 대상 파일 경로
+ * @return 0 성공, -1 실패
+ */
+int platform_copy_file(const char *src_path, const char *dest_path);
 
 #endif // PLATFORM_FS_H

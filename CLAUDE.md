@@ -86,7 +86,7 @@ npm run build   # 프로덕션 빌드
 - **Login.jsx**: JWT 로그인, localStorage 토큰 저장
 - **VideoList.jsx**: 비디오 목록, 이어보기 섹션, 관리자 기능
 - **VideoPlayer.jsx**: HTML5 플레이어, 시청 위치 저장, 추천 시스템
-- **Upload.jsx**: 드래그앤드롭 업로드, YouTube 다운로드
+- **Upload.jsx**: 드래그앤드롭 업로드
 - **FileManager.jsx**: 파일 시스템 탐색, 통계 표시
 
 ### API 서비스 (`src/services/`)
@@ -197,7 +197,6 @@ QUIC_ENABLE_MIGRATION=true
 
 ### 업로드
 - `POST /api/upload` - 파일 업로드 (multipart/form-data)
-- `POST /api/upload/youtube` - YouTube 다운로드
 
 ### 파일 관리
 - `GET /api/files` - 파일 목록
@@ -440,11 +439,6 @@ tail -f logs/server.log
 - FFmpeg 사용
 - 10초 지점 추출
 - 자동 생성 및 캐싱
-
-### YouTube 다운로드
-- yt-dlp 사용 (설치 필요)
-- 관리자 권한 필요
-- 자동 메타데이터 추출
 
 ## 🐛 문제 해결
 

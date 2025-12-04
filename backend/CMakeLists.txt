@@ -153,6 +153,7 @@ set(SOURCES
     src/auth.c
     src/thumbnail.c
     src/multipart.c
+    src/logger.c
     src/bcrypt/crypt_blowfish.c
     src/bcrypt/crypt_gensalt.c
     src/bcrypt/wrapper.c

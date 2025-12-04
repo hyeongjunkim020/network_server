@@ -4,6 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* 로거 카테고리 기본값 설정 */
+#define LOG_CAT_DEFAULT LOG_CAT_SERVER
+#include "logger.h"
+
 // 워커 스레드 함수
 static void* thread_pool_worker(void *arg) {
     thread_pool_t *pool = (thread_pool_t*)arg;
@@ -136,7 +140,7 @@ thread_pool_t* thread_pool_create(int num_threads, int queue_size) {
         }
     }
 
-    printf("스레드 풀 생성됨: %d개 스레드, 큐 크기 %d\n", num_threads, queue_size);
+    log_info("스레드 풀 생성됨: %d개 스레드, 큐 크기 %d", num_threads, queue_size);
     return pool;
 }
 
@@ -262,8 +266,8 @@ void thread_pool_destroy(thread_pool_t *pool, bool graceful) {
     platform_cond_destroy(&pool->queue_not_empty);
     platform_cond_destroy(&pool->queue_not_full);
 
-    printf("스레드 풀 종료됨. 완료된 작업: %d, 거부된 작업: %d\n",
-           pool->tasks_completed, pool->tasks_rejected);
+    log_info("스레드 풀 종료됨. 완료된 작업: %d, 거부된 작업: %d",
+             pool->tasks_completed, pool->tasks_rejected);
 
     free(pool);
 }

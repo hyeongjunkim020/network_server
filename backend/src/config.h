@@ -15,15 +15,18 @@
 #define DEFAULT_DB_PATH "database.db"
 #define DEFAULT_UPLOAD_DIR "../public/videos"
 #define DEFAULT_THUMBNAIL_DIR "../public/thumbnails"
+#define DEFAULT_TEMP_UPLOAD_DIR "../data/.tmp"  // Phase 5.3: 임시 업로드 디렉토리
 
 // Security
 #define DEFAULT_JWT_EXPIRY 86400  // 24 hours in seconds
 #define DEFAULT_SESSION_TIMEOUT 7200  // 2 hours in seconds
 #define DEFAULT_BCRYPT_ROUNDS 12
 
-// Rate limiting
-#define DEFAULT_RATE_LIMIT_WINDOW 60  // seconds
-#define DEFAULT_RATE_LIMIT_MAX 100    // requests per window
+// Logging defaults
+#define DEFAULT_LOG_LEVEL 1  // LOG_LEVEL_INFO
+#define DEFAULT_LOG_FILE "../logs/server.log"
+#define DEFAULT_LOG_MAX_SIZE (10 * 1024 * 1024)  // 10MB
+#define DEFAULT_LOG_BACKUP_COUNT 5
 
 // QUIC/HTTP3 Configuration
 #ifdef ENABLE_QUIC

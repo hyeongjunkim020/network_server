@@ -15,7 +15,10 @@
 #include "api.h"
 #include "database.h"
 #include "path_utils.h"
-#include "path_utils.h"
+
+/* 로거 카테고리 기본값 설정 */
+#define LOG_CAT_DEFAULT LOG_CAT_UPLOAD
+#include "logger.h"
 
 typedef struct {
     char *name;
@@ -50,6 +53,12 @@ static int extract_boundary(const char *content_type, char *boundary, size_t bou
             strncpy(boundary, boundary_str, len);
             boundary[len] = '\0';
         } else {
+            // 🛡️ P0 Fix 2: 비정상적으로 긴 boundary 거부 (Buffer Overflow 방지)
+            size_t boundary_str_len = strlen(boundary_str);
+            if (boundary_str_len >= boundary_size) {
+                log_error("boundary가 너무 김: %zu >= %zu", boundary_str_len, boundary_size);
+                return -1;
+            }
             strncpy(boundary, boundary_str, boundary_size - 1);
             boundary[boundary_size - 1] = '\0';
         }
@@ -127,6 +136,11 @@ static int parse_multipart_headers(const char *headers, multipart_field_t *field
 }
 
 /*
+ * 멀티파트 폼 메모리 해제 (전방 선언)
+ */
+void free_multipart_form(multipart_form_t *form);
+
+/*
  * multipart/form-data 파싱
  */
 multipart_form_t* parse_multipart(const char *content_type, const char *body, size_t body_len) {
@@ -177,9 +191,29 @@ multipart_form_t* parse_multipart(const char *content_type, const char *body, si
 
         // 새 필드 생성
         if (form->field_count >= form->field_capacity) {
-            form->field_capacity *= 2;
-            form->fields = (multipart_field_t*)realloc(form->fields,
-                form->field_capacity * sizeof(multipart_field_t));
+            // 🛡️ P0 Fix 3: realloc NULL 체크 및 오버플로우 검사
+            size_t new_capacity = (size_t)form->field_capacity * 2;
+
+            // 오버플로우 검사
+            if (new_capacity < (size_t)form->field_capacity ||
+                new_capacity > SIZE_MAX / sizeof(multipart_field_t)) {
+                log_error("field_capacity 오버플로우");
+                free_multipart_form(form);
+                return NULL;
+            }
+
+            multipart_field_t *new_fields = (multipart_field_t*)realloc(
+                form->fields, new_capacity * sizeof(multipart_field_t));
+
+            // NULL 체크
+            if (!new_fields) {
+                log_error("realloc 실패: %zu 필드", new_capacity);
+                free_multipart_form(form);
+                return NULL;
+            }
+
+            form->fields = new_fields;
+            form->field_capacity = (int)new_capacity;
         }
 
         multipart_field_t *field = &form->fields[form->field_count];
@@ -201,13 +235,31 @@ multipart_form_t* parse_multipart(const char *content_type, const char *body, si
         }
 
         if (next_boundary) {
-            // boundary 앞의 \r\n 제거
+            // 🛡️ P0 Fix 1: 포인터 순서 검증 (Integer Overflow 방지)
+            if (next_boundary <= data_start) {
+                log_error("잘못된 boundary 위치: next_boundary <= data_start");
+                break;
+            }
+
             size_t data_len = next_boundary - data_start;
+
+            // 🛡️ P0 Fix 1: 합리적인 크기 검증 (body_len 초과 불가)
+            if (data_len > body_len) {
+                log_error("data_len이 body_len 초과: %zu > %zu", data_len, body_len);
+                break;
+            }
+
+            // boundary 앞의 \r\n 제거
             if (data_len >= 2 && data_start[data_len - 2] == '\r' && data_start[data_len - 1] == '\n') {
                 data_len -= 2;
             }
 
+            // 🛡️ P0 Fix 1: malloc 실패 검사
             field->data = (unsigned char*)malloc(data_len);
+            if (!field->data) {
+                log_error("메모리 할당 실패: %zu 바이트", data_len);
+                break;
+            }
             memcpy(field->data, data_start, data_len);
             field->data_len = data_len;
 
@@ -237,7 +289,7 @@ multipart_field_t* get_multipart_field(multipart_form_t *form, const char *name)
 }
 
 /*
- * 업로드된 파일 저장
+ * 업로드된 파일 저장 (Phase 5.3: 임시 폴더 → 최종 이동 방식)
  */
 int save_uploaded_file(multipart_field_t *field, const char *upload_dir, char *saved_path, size_t path_size) {
     if (!field || !field->data || !field->filename) {
@@ -252,21 +304,21 @@ int save_uploaded_file(multipart_field_t *field, const char *upload_dir, char *s
     snprintf(filename, sizeof(filename), "%ld_%s", now, safe_component);
     ensure_unique_filename(upload_dir, filename, sizeof(filename));
 
-    // 전체 경로 생성 (플랫폼 독립적 경로 구분자 사용)
-    char full_path[512];
-    if (platform_path_join(upload_dir, filename, full_path, sizeof(full_path)) != 0) {
+    // Phase 5.3: 임시 디렉토리 생성 (없으면)
+    platform_create_directory(g_config.temp_upload_dir);
+
+    // Phase 5.3: 임시 파일 경로 생성 (.uploading_ 접두사로 구분)
+    char temp_filename[256];
+    snprintf(temp_filename, sizeof(temp_filename), ".uploading_%ld_%s", now, safe_component);
+    char temp_path[512];
+    if (platform_path_join(g_config.temp_upload_dir, temp_filename, temp_path, sizeof(temp_path)) != 0) {
         return -1;
     }
 
-    // 경로 검증
-    char safe_path[512];
-    if (validate_path(full_path, safe_path, sizeof(safe_path)) != 0) {
-        return -1;
-    }
-
-    // 파일 저장
-    FILE *file = fopen(safe_path, "wb");
+    // Phase 5.3: 임시 위치에 파일 저장
+    FILE *file = fopen(temp_path, "wb");
     if (!file) {
+        log_error("임시 파일 생성 실패: %s", temp_path);
         return -1;
     }
 
@@ -275,11 +327,35 @@ int save_uploaded_file(multipart_field_t *field, const char *upload_dir, char *s
 
     if (written != field->data_len) {
         // 부분 파일 삭제
-        remove(safe_path);
+        log_error("파일 쓰기 불완전: %zu/%zu 바이트", written, field->data_len);
+        platform_delete_file(temp_path);
         return -1;
     }
 
-    // 저장된 경로 반환
+    // 최종 경로 생성 (플랫폼 독립적 경로 구분자 사용)
+    char final_path[512];
+    if (platform_path_join(upload_dir, filename, final_path, sizeof(final_path)) != 0) {
+        platform_delete_file(temp_path);
+        return -1;
+    }
+
+    // 경로 검증
+    char safe_final_path[512];
+    if (validate_path(final_path, safe_final_path, sizeof(safe_final_path)) != 0) {
+        platform_delete_file(temp_path);
+        return -1;
+    }
+
+    // Phase 5.3: 임시 파일을 최종 위치로 이동
+    if (platform_move_file(temp_path, safe_final_path) != 0) {
+        log_error("파일 이동 실패: %s → %s", temp_path, safe_final_path);
+        platform_delete_file(temp_path);
+        return -1;
+    }
+
+    log_info("파일 저장 완료: %s", safe_final_path);
+
+    // 저장된 파일명 반환
     if (saved_path) {
         strncpy(saved_path, filename, path_size - 1);
         saved_path[path_size - 1] = '\0';
@@ -335,6 +411,33 @@ int handle_upload_multipart(socket_t client_socket, const char *content_type, co
     multipart_field_t *video_field = get_multipart_field(form, "video");
     if (!video_field || !video_field->filename) {
         const char *error = "{\"success\":false,\"message\":\"비디오 파일이 제공되지 않음\"}";
+        send_json_response(client_socket, 400, error, strlen(error));
+        free_multipart_form(form);
+        return -1;
+    }
+
+    // Phase 5.4: 파일 크기 제한 (2GB)
+    const size_t MAX_UPLOAD_SIZE = 2ULL * 1024 * 1024 * 1024; // 2GB
+    if (video_field->data_len > MAX_UPLOAD_SIZE) {
+        const char *error = "{\"success\":false,\"message\":\"파일 크기가 2GB를 초과합니다\"}";
+        send_json_response(client_socket, 413, error, strlen(error));
+        free_multipart_form(form);
+        return -1;
+    }
+
+    // Phase 5.5: 허용 확장자 검증
+    const char *ext = strrchr(video_field->filename, '.');
+    if (!ext) {
+        const char *error = "{\"success\":false,\"message\":\"파일 확장자가 없습니다\"}";
+        send_json_response(client_socket, 400, error, strlen(error));
+        free_multipart_form(form);
+        return -1;
+    }
+    int valid_ext = (strcasecmp(ext, ".mp4") == 0 || strcasecmp(ext, ".mkv") == 0 ||
+                     strcasecmp(ext, ".avi") == 0 || strcasecmp(ext, ".mov") == 0 ||
+                     strcasecmp(ext, ".webm") == 0);
+    if (!valid_ext) {
+        const char *error = "{\"success\":false,\"message\":\"허용되지 않는 파일 형식입니다 (mp4, mkv, avi, mov, webm만 허용)\"}";
         send_json_response(client_socket, 400, error, strlen(error));
         free_multipart_form(form);
         return -1;

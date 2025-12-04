@@ -61,17 +61,32 @@ int send_conflict_response(socket_t client_socket, const char *message) {
 
 // ==================== JSON 파싱 헬퍼 ====================
 
-int json_parse_string(const char *json, const char *key, char *out_value, size_t max_len) {
-    if (!json || !key || !out_value) return -1;
+/**
+ * JSON에서 키의 값 시작 위치를 찾는 공통 함수
+ * @param json JSON 문자열
+ * @param key 찾을 키
+ * @return 값의 시작 위치 또는 NULL (키가 없거나 오류 시)
+ */
+static const char* json_find_key_value(const char *json, const char *key) {
+    if (!json || !key) return NULL;
 
     char search_key[128];
     snprintf(search_key, sizeof(search_key), "\"%s\":", key);
 
     const char *start = strstr(json, search_key);
-    if (!start) return -1;
+    if (!start) return NULL;
 
     start += strlen(search_key);
     while (*start == ' ' || *start == '\t') start++;
+
+    return start;
+}
+
+int json_parse_string(const char *json, const char *key, char *out_value, size_t max_len) {
+    if (!out_value) return -1;
+
+    const char *start = json_find_key_value(json, key);
+    if (!start) return -1;
 
     if (*start != '"') return -1;
     start++;
@@ -89,16 +104,10 @@ int json_parse_string(const char *json, const char *key, char *out_value, size_t
 }
 
 int json_parse_int(const char *json, const char *key, int *out_value) {
-    if (!json || !key || !out_value) return -1;
+    if (!out_value) return -1;
 
-    char search_key[128];
-    snprintf(search_key, sizeof(search_key), "\"%s\":", key);
-
-    const char *start = strstr(json, search_key);
+    const char *start = json_find_key_value(json, key);
     if (!start) return -1;
-
-    start += strlen(search_key);
-    while (*start == ' ' || *start == '\t') start++;
 
     char *end;
     long value = strtol(start, &end, 10);
@@ -109,16 +118,10 @@ int json_parse_int(const char *json, const char *key, int *out_value) {
 }
 
 int json_parse_double(const char *json, const char *key, double *out_value) {
-    if (!json || !key || !out_value) return -1;
+    if (!out_value) return -1;
 
-    char search_key[128];
-    snprintf(search_key, sizeof(search_key), "\"%s\":", key);
-
-    const char *start = strstr(json, search_key);
+    const char *start = json_find_key_value(json, key);
     if (!start) return -1;
-
-    start += strlen(search_key);
-    while (*start == ' ' || *start == '\t') start++;
 
     char *end;
     double value = strtod(start, &end);
@@ -128,40 +131,26 @@ int json_parse_double(const char *json, const char *key, double *out_value) {
     return 0;
 }
 
-bool json_parse_bool(const char *json, const char *key, bool *out_value) {
-    if (!json || !key || !out_value) return false;
+int json_parse_bool(const char *json, const char *key, bool *out_value) {
+    if (!out_value) return -1;
 
-    char search_key[128];
-    snprintf(search_key, sizeof(search_key), "\"%s\":", key);
-
-    const char *start = strstr(json, search_key);
-    if (!start) return false;
-
-    start += strlen(search_key);
-    while (*start == ' ' || *start == '\t') start++;
+    const char *start = json_find_key_value(json, key);
+    if (!start) return -1;
 
     if (strncmp(start, "true", 4) == 0) {
         *out_value = true;
-        return true;
+        return 0;
     } else if (strncmp(start, "false", 5) == 0) {
         *out_value = false;
-        return true;
+        return 0;
     }
 
-    return false;
+    return -1;
 }
 
 char* json_extract_object(const char *json, const char *key) {
-    if (!json || !key) return NULL;
-
-    char search_key[128];
-    snprintf(search_key, sizeof(search_key), "\"%s\":", key);
-
-    const char *start = strstr(json, search_key);
+    const char *start = json_find_key_value(json, key);
     if (!start) return NULL;
-
-    start += strlen(search_key);
-    while (*start == ' ' || *start == '\t') start++;
 
     if (*start != '{' && *start != '[') return NULL;
 

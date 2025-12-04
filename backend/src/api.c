@@ -19,6 +19,10 @@
 #include "config.h"
 #include "path_utils.h"
 
+/* 로거 카테고리 기본값 설정 */
+#define LOG_CAT_DEFAULT LOG_CAT_API
+#include "logger.h"
+
 // 관리자 핸들러 함수 선언
 int handle_admin_get_users_secure(socket_t client_socket, const char *request);
 int handle_admin_add_user_secure(socket_t client_socket, const char *body, const char *request);
@@ -56,21 +60,101 @@ static int get_auth_header(const char *request, char *auth_header, size_t auth_s
 }
 
 /*
+ * HTTP 요청에서 특정 헤더 값 추출 (제네릭)
+ * header_name 예: "X-CSRF-Token", "Content-Type"
+ */
+static int get_header_value(const char *request, const char *header_name, char *value, size_t value_size) {
+    if (!request || !header_name || !value || value_size == 0) return -1;
+
+    // 대소문자 구분 없이 검색
+    char pattern[128];
+    snprintf(pattern, sizeof(pattern), "%s:", header_name);
+
+    const char *header_line = strstr(request, pattern);
+    if (!header_line) {
+        // 소문자로도 시도
+        char lower_pattern[128];
+        size_t len = strlen(header_name);
+        for (size_t i = 0; i < len && i < sizeof(lower_pattern) - 2; i++) {
+            lower_pattern[i] = (header_name[i] >= 'A' && header_name[i] <= 'Z')
+                ? header_name[i] + 32 : header_name[i];
+        }
+        lower_pattern[len] = ':';
+        lower_pattern[len + 1] = '\0';
+        header_line = strstr(request, lower_pattern);
+    }
+    if (!header_line) return -1;
+
+    const char *line_end = strstr(header_line, "\r\n");
+    if (!line_end) return -1;
+
+    // 헤더 이름과 ':' 건너뛰기
+    const char *value_start = strchr(header_line, ':');
+    if (!value_start || value_start >= line_end) return -1;
+    value_start++;  // ':' 건너뛰기
+    while (*value_start == ' ' && value_start < line_end) value_start++;
+
+    size_t copy_len = line_end - value_start;
+    if (copy_len >= value_size) copy_len = value_size - 1;
+
+    strncpy(value, value_start, copy_len);
+    value[copy_len] = '\0';
+
+    return 0;
+}
+
+/*
+ * HTTP 요청에서 Cookie 헤더 추출
+ */
+static int get_cookie_header(const char *request, char *cookie_header, size_t cookie_size) {
+    const char *cookie_line = strstr(request, "Cookie:");
+    if (!cookie_line) {
+        cookie_line = strstr(request, "cookie:");
+    }
+    if (!cookie_line) return -1;
+
+    const char *line_end = strstr(cookie_line, "\r\n");
+    if (!line_end) return -1;
+
+    const char *value_start = cookie_line + 7; // "Cookie:" 건너뛰기
+    while (*value_start == ' ') value_start++;
+
+    size_t len = line_end - value_start;
+    if (len >= cookie_size) len = cookie_size - 1;
+
+    strncpy(cookie_header, value_start, len);
+    cookie_header[len] = '\0';
+
+    return 0;
+}
+
+/*
  * 요청 인증 및 세션 정보 가져오기
+ * 1) Authorization 헤더 우선 확인
+ * 2) Cookie에서 JWT 추출 (HttpOnly 쿠키 지원)
  */
 int authenticate_request(const char *request, session_t *session) {
-    char auth_header[256];
-    char token[512];
+    char token[512] = {0};
     jwt_token_t decoded;
 
-    // Authorization 헤더 가져오기
-    if (get_auth_header(request, auth_header, sizeof(auth_header)) != 0) {
-        return -1;
+    // 방법 1: Authorization 헤더에서 토큰 추출 (하위 호환성)
+    char auth_header[256];
+    if (get_auth_header(request, auth_header, sizeof(auth_header)) == 0) {
+        if (extract_token_from_header(auth_header, token, sizeof(token)) == 0) {
+            // Authorization 헤더에서 토큰을 찾음
+        }
     }
 
-    // 토큰 추출
-    if (extract_token_from_header(auth_header, token, sizeof(token)) != 0) {
-        return -1;
+    // 방법 2: Cookie에서 JWT 추출 (HttpOnly 쿠키 지원)
+    if (token[0] == '\0') {
+        char cookie_header[1024];
+        if (get_cookie_header(request, cookie_header, sizeof(cookie_header)) == 0) {
+            if (extract_cookie_value(cookie_header, "jwt", token, sizeof(token)) != 0) {
+                return -1;  // 토큰을 찾을 수 없음
+            }
+        } else {
+            return -1;  // 인증 정보 없음
+        }
     }
 
     // JWT 토큰 검증
@@ -167,16 +251,40 @@ int handle_login_secure(socket_t client_socket, const char *body) {
         return send_server_error_response(client_socket, "Failed to generate JWT token");
     }
 
+    // CSRF 토큰 생성
+    char csrf_token[65];
+    if (generate_csrf_token(csrf_token, sizeof(csrf_token)) != 0) {
+        free(token);
+        return send_server_error_response(client_socket, "Failed to generate CSRF token");
+    }
+
     // 세션 생성
     session_t new_session;
     create_session(user_id, is_admin, "127.0.0.1", &new_session);
 
-    // JWT 토큰과 함께 성공 응답 전송
+    // JSON 응답 본문 (하위 호환성 유지: 토큰도 본문에 포함)
     snprintf(response, sizeof(response),
-        "{\"success\":true,\"userId\":%d,\"isAdmin\":%s,\"token\":\"%s\",\"sessionId\":\"%s\"}",
-        user_id, is_admin ? "true" : "false", token, new_session.session_id);
+        "{\"success\":true,\"userId\":%d,\"isAdmin\":%s,\"token\":\"%s\",\"sessionId\":\"%s\",\"csrfToken\":\"%s\"}",
+        user_id, is_admin ? "true" : "false", token, new_session.session_id, csrf_token);
 
-    send_json_response(client_socket, 200, response, strlen(response));
+    // Set-Cookie 헤더 포함 응답 전송
+    char headers[2048];
+    snprintf(headers, sizeof(headers),
+        "HTTP/1.1 200 OK\r\n"
+        "Content-Type: application/json\r\n"
+        "Content-Length: %zu\r\n",
+        strlen(response));
+
+    // JWT 쿠키 추가 (HttpOnly)
+    add_jwt_cookie_header(headers, sizeof(headers), token, g_config.jwt_expiry_seconds);
+    // CSRF 쿠키 추가 (JavaScript에서 읽을 수 있도록)
+    add_csrf_cookie_header(headers, sizeof(headers), csrf_token, g_config.jwt_expiry_seconds);
+    add_cors_headers(headers, sizeof(headers));
+    add_security_headers(headers, sizeof(headers));
+    strcat(headers, "\r\n");
+
+    platform_socket_send(client_socket, headers, (int)strlen(headers), 0);
+    platform_socket_send(client_socket, response, (int)strlen(response), 0);
 
     // JWT token 메모리 해제
     free(token);
@@ -222,12 +330,7 @@ int handle_register_secure(socket_t client_socket, const char *body) {
  */
 int handle_get_videos_secure(socket_t client_socket, const char *request) {
     session_t session;
-
-    // 요청 인증
-    if (authenticate_request(request, &session) != 0) {
-        send_unauthorized(client_socket);
-        return -1;
-    }
+    REQUIRE_AUTH(client_socket, request, &session);
 
     // 비디오 목록 가져오기
     char result[8192];
@@ -251,12 +354,7 @@ int handle_get_videos_secure(socket_t client_socket, const char *request) {
 int handle_get_video_info_secure(socket_t client_socket, const char *body, const char *request) {
     session_t session;
     int video_id;
-
-    // 요청 인증
-    if (authenticate_request(request, &session) != 0) {
-        send_unauthorized(client_socket);
-        return -1;
-    }
+    REQUIRE_AUTH(client_socket, request, &session);
 
     // 비디오 ID 파싱
     if (json_parse_int(body, "videoId", &video_id) != 0 || video_id <= 0) {
@@ -338,19 +436,7 @@ int handle_rename_video_secure(socket_t client_socket, const char *body, const c
     session_t session;
     int video_id;
     char new_title[256];
-
-    // 요청 인증
-    if (authenticate_request(request, &session) != 0) {
-        send_unauthorized(client_socket);
-        return -1;
-    }
-
-    // 관리자 권한 확인
-    if (!session.is_admin) {
-        const char *error = "{\"success\":false,\"message\":\"Admin access required\"}";
-        send_json_response(client_socket, 403, error, strlen(error));
-        return -1;
-    }
+    REQUIRE_ADMIN(client_socket, request, &session);
 
     // 요청 파싱
     if (json_parse_int(body, "videoId", &video_id) != 0 ||
@@ -379,12 +465,7 @@ int handle_rename_video_secure(socket_t client_socket, const char *body, const c
  */
 int handle_save_watch_history_secure(socket_t client_socket, const char *body, const char *request) {
     session_t session;
-
-    // 요청 인증
-    if (authenticate_request(request, &session) != 0) {
-        send_unauthorized(client_socket);
-        return -1;
-    }
+    REQUIRE_AUTH(client_socket, request, &session);
 
     // 요청 파싱
     int video_id;
@@ -415,12 +496,7 @@ int handle_save_watch_history_secure(socket_t client_socket, const char *body, c
  */
 int handle_get_watch_history_secure(socket_t client_socket, const char *request) {
     session_t session;
-
-    // 요청 인증
-    if (authenticate_request(request, &session) != 0) {
-        send_unauthorized(client_socket);
-        return -1;
-    }
+    REQUIRE_AUTH(client_socket, request, &session);
 
     // 시청 기록 가져오기
     char result[4096];
@@ -520,6 +596,32 @@ int handle_api_request_secure(socket_t client_socket, const char *path, const ch
     if (strcmp(path, "/api/register") == 0 && strcmp(method, "POST") == 0) {
         return handle_register_secure(client_socket, body);
     }
+
+    // ===== CSRF 토큰 검증 (POST/PUT/DELETE 요청) =====
+    // login, register는 위에서 이미 처리됨 (CSRF 토큰 없음)
+    if (strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0 || strcmp(method, "DELETE") == 0) {
+        // 1. Cookie에서 csrf_token 추출
+        char cookie_header[1024] = {0};
+        char cookie_csrf[128] = {0};
+        if (get_cookie_header(full_request, cookie_header, sizeof(cookie_header)) == 0) {
+            extract_cookie_value(cookie_header, "csrf_token", cookie_csrf, sizeof(cookie_csrf));
+        }
+
+        // 2. 헤더에서 X-CSRF-Token 추출
+        char header_csrf[128] = {0};
+        get_header_value(full_request, "X-CSRF-Token", header_csrf, sizeof(header_csrf));
+
+        // 3. 검증 (두 토큰이 모두 있고 일치해야 함)
+        if (!verify_csrf_token(cookie_csrf, header_csrf)) {
+            log_warn("CSRF 토큰 검증 실패: cookie=[%s], header=[%s]",
+                     cookie_csrf[0] ? "있음" : "없음",
+                     header_csrf[0] ? "있음" : "없음");
+            const char *error = "{\"success\":false,\"message\":\"CSRF token validation failed\"}";
+            send_json_response(client_socket, 403, error, strlen(error));
+            return 0;
+        }
+    }
+    // ===== CSRF 검증 끝 =====
 
     if (strcmp(path, "/api/logout") == 0 && strcmp(method, "POST") == 0) {
         return handle_logout_secure(client_socket, full_request);
@@ -681,18 +783,20 @@ int handle_api_request_secure(socket_t client_socket, const char *path, const ch
  */
 int handle_continue_watching_secure(socket_t client_socket, const char *request) {
     session_t session;
+    REQUIRE_AUTH(client_socket, request, &session);
 
-    // 요청 인증
-    if (authenticate_request(request, &session) != 0) {
-        send_unauthorized(client_socket);
+    // 시청 진행률이 있는 비디오 가져오기 (DB 풀 사용)
+    db_pool_t *pool = db_get_pool();
+    if (!pool) {
+        const char *error = "{\"success\":false,\"message\":\"Database pool not initialized\"}";
+        send_json_response(client_socket, 500, error, strlen(error));
         return -1;
     }
 
-    // 시청 진행률이 있는 비디오 가져오기
-    sqlite3 *db;
-    if (sqlite3_open_v2(g_config.db_path, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
-        const char *error = "{\"success\":false,\"message\":\"Database error\"}";
-        send_json_response(client_socket, 500, error, strlen(error));
+    sqlite3 *db = db_pool_acquire(pool);
+    if (!db) {
+        const char *error = "{\"success\":false,\"message\":\"Database connection unavailable\"}";
+        send_json_response(client_socket, 503, error, strlen(error));
         return -1;
     }
 
@@ -706,7 +810,7 @@ int handle_continue_watching_secure(socket_t client_socket, const char *request)
 
     sqlite3_stmt *stmt;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
-        sqlite3_close(db);
+        db_pool_release(pool, db);
         const char *error = "{\"success\":false,\"message\":\"Query error\"}";
         send_json_response(client_socket, 500, error, strlen(error));
         return -1;
@@ -740,22 +844,30 @@ int handle_continue_watching_secure(socket_t client_socket, const char *request)
         int position = sqlite3_column_int(stmt, 6);
         const char *last_watched = (const char*)sqlite3_column_text(stmt, 7);
 
+        // JSON Injection 방지: 문자열 이스케이프 적용
+        char escaped_title[512];
+        char escaped_desc[1024];
+        char escaped_last_watched[64];
+        json_escape_string(title, escaped_title, sizeof(escaped_title));
+        json_escape_string(description, escaped_desc, sizeof(escaped_desc));
+        json_escape_string(last_watched, escaped_last_watched, sizeof(escaped_last_watched));
+
         offset += snprintf(videos_json + offset, sizeof(videos_json) - offset,
                           "{\"video_id\":%d,\"title\":\"%s\",\"description\":\"%s\","
                           "\"file_path\":\"%s\",\"thumbnail_path\":\"%s\","
                           "\"duration\":%d,\"position\":%d,\"last_watched\":\"%s\","
                           "\"progress\":%.1f}",
-                          video_id, title ? title : "", description ? description : "",
+                          video_id, escaped_title, escaped_desc,
                           normalized_file[0] ? normalized_file : "",
                           normalized_thumb[0] ? normalized_thumb : "",
-                          duration, position, last_watched ? last_watched : "",
+                          duration, position, escaped_last_watched,
                           duration > 0 ? (position * 100.0 / duration) : 0.0);
     }
 
     offset += snprintf(videos_json + offset, sizeof(videos_json) - offset, "]");
 
     sqlite3_finalize(stmt);
-    sqlite3_close(db);
+    db_pool_release(pool, db);
 
     snprintf(response, sizeof(response), "{\"success\":true,\"videos\":%s}", videos_json);
     send_json_response(client_socket, 200, response, strlen(response));
@@ -781,12 +893,7 @@ int handle_video_progress_secure(socket_t client_socket, const char *video_id,
                                  const char *method, const char *body,
                                  const char *request) {
     session_t session;
-
-    // 요청 인증
-    if (authenticate_request(request, &session) != 0) {
-        send_unauthorized(client_socket);
-        return -1;
-    }
+    REQUIRE_AUTH(client_socket, request, &session);
 
     // video_id를 정수로 변환
     int vid = atoi(video_id);
@@ -796,21 +903,29 @@ int handle_video_progress_secure(socket_t client_socket, const char *video_id,
         return -1;
     }
 
+    // DB 풀에서 연결 획득
+    db_pool_t *pool = db_get_pool();
+    if (!pool) {
+        const char *error = "{\"success\":false,\"message\":\"Database pool not initialized\"}";
+        send_json_response(client_socket, 500, error, strlen(error));
+        return -1;
+    }
+
+    sqlite3 *db = db_pool_acquire(pool);
+    if (!db) {
+        const char *error = "{\"success\":false,\"message\":\"Database connection unavailable\"}";
+        send_json_response(client_socket, 503, error, strlen(error));
+        return -1;
+    }
+
     if (strcmp(method, "GET") == 0) {
         // 비디오 진행률 가져오기
-        sqlite3 *db;
-        if (sqlite3_open_v2(g_config.db_path, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
-            const char *error = "{\"success\":false,\"message\":\"Database error\"}";
-            send_json_response(client_socket, 500, error, strlen(error));
-            return -1;
-        }
-
         const char *sql = "SELECT position, last_watched FROM watch_history "
                           "WHERE user_id = ? AND video_id = ?";
 
         sqlite3_stmt *stmt;
         if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
-            sqlite3_close(db);
+            db_pool_release(pool, db);
             const char *error = "{\"success\":false,\"message\":\"Query error\"}";
             send_json_response(client_socket, 500, error, strlen(error));
             return -1;
@@ -834,7 +949,7 @@ int handle_video_progress_secure(socket_t client_socket, const char *video_id,
         }
 
         sqlite3_finalize(stmt);
-        sqlite3_close(db);
+        db_pool_release(pool, db);
 
         send_json_response(client_socket, 200, response, strlen(response));
 
@@ -854,20 +969,13 @@ int handle_video_progress_secure(socket_t client_socket, const char *video_id,
         }
 
         // 시청 기록 업데이트 또는 삽입
-        sqlite3 *db;
-        if (sqlite3_open(g_config.db_path, &db) != SQLITE_OK) {
-            const char *error = "{\"success\":false,\"message\":\"Database error\"}";
-            send_json_response(client_socket, 500, error, strlen(error));
-            return -1;
-        }
-
         const char *sql = "INSERT OR REPLACE INTO watch_history "
                           "(user_id, video_id, position, last_watched) "
                           "VALUES (?, ?, ?, CURRENT_TIMESTAMP)";
 
         sqlite3_stmt *stmt;
         if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
-            sqlite3_close(db);
+            db_pool_release(pool, db);
             const char *error = "{\"success\":false,\"message\":\"Update error\"}";
             send_json_response(client_socket, 500, error, strlen(error));
             return -1;
@@ -889,9 +997,10 @@ int handle_video_progress_secure(socket_t client_socket, const char *video_id,
         }
 
         sqlite3_finalize(stmt);
-        sqlite3_close(db);
+        db_pool_release(pool, db);
 
     } else {
+        db_pool_release(pool, db);
         const char *error = "{\"success\":false,\"message\":\"Method not allowed\"}";
         send_json_response(client_socket, 405, error, strlen(error));
         return -1;
@@ -907,19 +1016,7 @@ int handle_video_progress_secure(socket_t client_socket, const char *video_id,
 int handle_upload_secure(socket_t client_socket, const char *body,
                          size_t content_length, const char *full_request) {
     session_t session;
-
-    // 요청 인증
-    if (authenticate_request(full_request, &session) != 0) {
-        send_unauthorized(client_socket);
-        return -1;
-    }
-
-    // 관리자 권한 확인
-    if (!session.is_admin) {
-        const char *error = "{\"success\":false,\"message\":\"Admin access required\"}";
-        send_json_response(client_socket, 403, error, strlen(error));
-        return -1;
-    }
+    REQUIRE_ADMIN(client_socket, full_request, &session);
 
     // Content-Type 헤더 확인
     const char *content_type = strstr(full_request, "Content-Type:");
@@ -936,30 +1033,119 @@ int handle_upload_secure(socket_t client_socket, const char *body,
         return -1;
     }
 
-    // TODO: multipart 파싱 및 파일 저장 로직 구현
-    // 현재는 기본 응답만 반환
-    const char *response = "{\"success\":true,\"message\":\"Upload endpoint ready\",\"note\":\"Implementation in progress\"}";
-    send_json_response(client_socket, 200, response, strlen(response));
+    // Content-Type 헤더 전체 추출 (boundary 포함)
+    const char *ct_end = strstr(content_type, "\r\n");
+    char content_type_str[256];
+    if (ct_end) {
+        size_t ct_len = ct_end - content_type - 14; // "Content-Type: " 건너뛰기
+        if (ct_len >= sizeof(content_type_str)) ct_len = sizeof(content_type_str) - 1;
+        strncpy(content_type_str, content_type + 14, ct_len);
+        content_type_str[ct_len] = '\0';
+    } else {
+        strncpy(content_type_str, content_type + 14, sizeof(content_type_str) - 1);
+        content_type_str[sizeof(content_type_str) - 1] = '\0';
+    }
 
-    return 0;
+    // multipart.c의 handle_upload_multipart 호출
+    extern int handle_upload_multipart(socket_t, const char*, const char*, size_t, const char*);
+    return handle_upload_multipart(client_socket, content_type_str, body, content_length, full_request);
 }
 
 /*
  * 로그아웃 요청 처리
  * JWT 토큰 무효화 및 세션 종료
+ * Phase 7: HttpOnly 쿠키 클리어 추가
  */
 int handle_logout_secure(socket_t client_socket, const char *request) {
     session_t session;
 
     // 요청 인증 (선택적 - 로그아웃은 실패해도 괜찮음)
     if (authenticate_request(request, &session) == 0) {
-        // 세션이 있으면 제거
-        // TODO: 세션 테이블에서 제거
+        // 세션 테이블에서 제거
+        delete_session(session.session_id);
     }
 
-    // 성공 응답 전송 (항상 성공)
-    const char *response = "{\"success\":true,\"message\":\"Logged out successfully\"}";
-    send_json_response(client_socket, 200, response, strlen(response));
+    // 응답 헤더 빌드 (쿠키 클리어 포함)
+    char headers[2048];
+    snprintf(headers, sizeof(headers),
+        "HTTP/1.1 200 OK\r\n"
+        "Content-Type: application/json\r\n");
+
+    // 쿠키 클리어 헤더 추가
+    add_clear_cookies_header(headers, sizeof(headers));
+    add_cors_headers(headers, sizeof(headers));
+    add_security_headers(headers, sizeof(headers));
+
+    const char *response_body = "{\"success\":true,\"message\":\"Logged out successfully\"}";
+    size_t body_len = strlen(response_body);
+
+    // Content-Length 추가 및 헤더 종료
+    char content_length[64];
+    snprintf(content_length, sizeof(content_length), "Content-Length: %zu\r\n\r\n", body_len);
+    strncat(headers, content_length, sizeof(headers) - strlen(headers) - 1);
+
+    // 헤더 전송
+    platform_socket_send(client_socket, headers, (int)strlen(headers), 0);
+
+    // 바디 전송
+    platform_socket_send(client_socket, response_body, (int)body_len, 0);
+
+    return 0;
+}
+
+/*
+ * 파일 목록 콜백 데이터 구조
+ */
+typedef struct {
+    char *buffer;
+    size_t buffer_size;
+    size_t offset;
+    int count;
+    long long total_size;
+    const char *base_dir;
+} file_list_context_t;
+
+/*
+ * 파일 목록 콜백 함수
+ */
+static int file_list_callback(const char *filename, void *user_data) {
+    file_list_context_t *ctx = (file_list_context_t *)user_data;
+    if (!ctx || !filename) return -1;
+
+    // 숨김 파일 및 디렉토리 건너뛰기
+    if (filename[0] == '.') return 0;
+
+    // 비디오 확장자 확인
+    const char *ext = strrchr(filename, '.');
+    if (!ext) return 0;
+
+    int is_video = (strcasecmp(ext, ".mp4") == 0 || strcasecmp(ext, ".mkv") == 0 ||
+                   strcasecmp(ext, ".avi") == 0 || strcasecmp(ext, ".mov") == 0 ||
+                   strcasecmp(ext, ".webm") == 0);
+    if (!is_video) return 0;
+
+    // 파일 전체 경로 생성
+    char full_path[512];
+    snprintf(full_path, sizeof(full_path), "%s/%s", ctx->base_dir, filename);
+
+    // 파일 크기 가져오기
+    long long file_size = platform_get_file_size(full_path);
+    if (file_size < 0) file_size = 0;
+
+    ctx->total_size += file_size;
+
+    // JSON 항목 추가
+    if (ctx->offset < ctx->buffer_size - 200) {
+        if (ctx->count > 0) {
+            ctx->buffer[ctx->offset++] = ',';
+        }
+        int written = snprintf(ctx->buffer + ctx->offset, ctx->buffer_size - ctx->offset,
+            "{\"name\":\"%s\",\"size\":%lld}", filename, file_size);
+        if (written > 0) {
+            ctx->offset += written;
+            ctx->count++;
+        }
+    }
 
     return 0;
 }
@@ -970,39 +1156,76 @@ int handle_logout_secure(socket_t client_socket, const char *request) {
  */
 int handle_files_secure(socket_t client_socket, const char *request) {
     session_t session;
+    REQUIRE_ADMIN(client_socket, request, &session);
 
-    // 요청 인증
-    if (authenticate_request(request, &session) != 0) {
-        send_unauthorized(client_socket);
-        return -1;
-    }
+    // 파일 목록 버퍼 준비
+    char files_json[16384];
+    files_json[0] = '[';
 
-    // 관리자만 파일 목록 접근 가능
-    if (!session.is_admin) {
-        const char *error = "{\"success\":false,\"message\":\"Admin access required\"}";
-        send_json_response(client_socket, 403, error, strlen(error));
-        return -1;
-    }
+    file_list_context_t ctx = {
+        .buffer = files_json + 1,  // '[' 다음부터 시작
+        .buffer_size = sizeof(files_json) - 2,  // ']' + '\0' 공간
+        .offset = 0,
+        .count = 0,
+        .total_size = 0,
+        .base_dir = g_config.upload_dir
+    };
 
-    // 비디오 디렉토리의 파일 목록 가져오기
-    char response[8192];
-    char files_json[7000];
-    int offset = 0;
+    // 디렉토리 순회
+    platform_list_directory(g_config.upload_dir, file_list_callback, &ctx);
 
-    offset += snprintf(files_json + offset, sizeof(files_json) - offset, "[");
+    // JSON 배열 닫기
+    files_json[ctx.offset + 1] = ']';
+    files_json[ctx.offset + 2] = '\0';
 
-    // TODO: 실제 파일 시스템에서 파일 목록 읽기
-    // 현재는 샘플 데이터 반환
-    offset += snprintf(files_json + offset, sizeof(files_json) - offset,
-        "{\"name\":\"sample1.mp4\",\"size\":1048576,\"modified\":\"2025-11-13T00:00:00Z\"},"
-        "{\"name\":\"sample2.mp4\",\"size\":2097152,\"modified\":\"2025-11-13T00:00:00Z\"}");
-
-    offset += snprintf(files_json + offset, sizeof(files_json) - offset, "]");
-
+    // 응답 생성
+    char response[20000];
     snprintf(response, sizeof(response),
-        "{\"success\":true,\"files\":%s,\"total_size\":3145728,\"file_count\":2}",
-        files_json);
+        "{\"success\":true,\"files\":%s,\"total_size\":%lld,\"file_count\":%d}",
+        files_json, ctx.total_size, ctx.count);
+
     send_json_response(client_socket, 200, response, strlen(response));
+
+    return 0;
+}
+
+/*
+ * 통계 콜백 데이터 구조
+ */
+typedef struct {
+    int video_count;
+    int thumbnail_count;
+    long long total_size;
+    const char *base_dir;
+} stats_context_t;
+
+/*
+ * 통계 콜백 함수
+ */
+static int stats_callback(const char *filename, void *user_data) {
+    stats_context_t *ctx = (stats_context_t *)user_data;
+    if (!ctx || !filename || filename[0] == '.') return 0;
+
+    const char *ext = strrchr(filename, '.');
+    if (!ext) return 0;
+
+    // 비디오 파일 확인
+    int is_video = (strcasecmp(ext, ".mp4") == 0 || strcasecmp(ext, ".mkv") == 0 ||
+                   strcasecmp(ext, ".avi") == 0 || strcasecmp(ext, ".mov") == 0 ||
+                   strcasecmp(ext, ".webm") == 0);
+    // 썸네일 파일 확인
+    int is_thumb = (strcasecmp(ext, ".jpg") == 0 || strcasecmp(ext, ".png") == 0 ||
+                   strcasecmp(ext, ".webp") == 0);
+
+    if (is_video || is_thumb) {
+        char full_path[512];
+        snprintf(full_path, sizeof(full_path), "%s/%s", ctx->base_dir, filename);
+        long long file_size = platform_get_file_size(full_path);
+        if (file_size > 0) ctx->total_size += file_size;
+
+        if (is_video) ctx->video_count++;
+        if (is_thumb) ctx->thumbnail_count++;
+    }
 
     return 0;
 }
@@ -1012,16 +1235,27 @@ int handle_files_secure(socket_t client_socket, const char *request) {
  */
 int handle_files_stats_secure(socket_t client_socket, const char *request) {
     session_t session;
+    REQUIRE_AUTH(client_socket, request, &session);
 
-    // 요청 인증
-    if (authenticate_request(request, &session) != 0) {
-        send_unauthorized(client_socket);
-        return -1;
-    }
+    // 비디오 디렉토리 통계
+    stats_context_t video_ctx = {0, 0, 0, g_config.upload_dir};
+    platform_list_directory(g_config.upload_dir, stats_callback, &video_ctx);
 
-    // 통계 정보 반환
-    const char *response = "{\"success\":true,\"total_files\":10,\"total_size\":104857600,"
-                          "\"total_videos\":8,\"total_thumbnails\":8,\"disk_usage\":\"10%\"}";
+    // 썸네일 디렉토리 통계
+    stats_context_t thumb_ctx = {0, 0, 0, g_config.thumbnail_dir};
+    platform_list_directory(g_config.thumbnail_dir, stats_callback, &thumb_ctx);
+
+    // 전체 통계 계산
+    int total_files = video_ctx.video_count + thumb_ctx.thumbnail_count;
+    long long total_size = video_ctx.total_size + thumb_ctx.total_size;
+
+    // 응답 생성
+    char response[512];
+    snprintf(response, sizeof(response),
+        "{\"success\":true,\"total_files\":%d,\"total_size\":%lld,"
+        "\"total_videos\":%d,\"total_thumbnails\":%d}",
+        total_files, total_size, video_ctx.video_count, thumb_ctx.thumbnail_count);
+
     send_json_response(client_socket, 200, response, strlen(response));
 
     return 0;
@@ -1034,32 +1268,11 @@ int handle_files_stats_secure(socket_t client_socket, const char *request) {
  */
 
 /*
- * 관리자 권한 확인 헬퍼 함수
- */
-static int require_admin(socket_t client_socket, const char *request, session_t *session) {
-    if (authenticate_request(request, session) != 0) {
-        send_unauthorized(client_socket);
-        return -1;
-    }
-
-    if (!session->is_admin) {
-        const char *response = "{\"success\":false,\"message\":\"Admin privileges required\"}";
-        send_json_response(client_socket, 403, response, strlen(response));
-        return -1;
-    }
-
-    return 0;
-}
-
-/*
  * 관리자 - 모든 사용자 목록
  */
 int handle_admin_get_users_secure(socket_t client_socket, const char *request) {
     session_t session;
-
-    if (require_admin(client_socket, request, &session) != 0) {
-        return -1;
-    }
+    REQUIRE_ADMIN(client_socket, request, &session);
 
     char result[8192];
     if (db_get_all_users(result, sizeof(result)) == 0) {
@@ -1079,10 +1292,7 @@ int handle_admin_get_users_secure(socket_t client_socket, const char *request) {
  */
 int handle_admin_add_user_secure(socket_t client_socket, const char *body, const char *request) {
     session_t session;
-
-    if (require_admin(client_socket, request, &session) != 0) {
-        return -1;
-    }
+    REQUIRE_ADMIN(client_socket, request, &session);
 
     // JSON 파싱
     char username[128], password[128], email[256];
@@ -1126,10 +1336,7 @@ int handle_admin_add_user_secure(socket_t client_socket, const char *body, const
  */
 int handle_admin_delete_user_secure(socket_t client_socket, const char *user_id_str, const char *request) {
     session_t session;
-
-    if (require_admin(client_socket, request, &session) != 0) {
-        return -1;
-    }
+    REQUIRE_ADMIN(client_socket, request, &session);
 
     int user_id = atoi(user_id_str);
     if (user_id <= 0) {
@@ -1175,10 +1382,7 @@ int handle_admin_delete_user_secure(socket_t client_socket, const char *user_id_
 int handle_admin_update_user_admin_secure(socket_t client_socket, const char *user_id_str,
                                           const char *body, const char *request) {
     session_t session;
-
-    if (require_admin(client_socket, request, &session) != 0) {
-        return -1;
-    }
+    REQUIRE_ADMIN(client_socket, request, &session);
 
     int user_id = atoi(user_id_str);
     if (user_id <= 0) {
@@ -1236,10 +1440,7 @@ int handle_admin_update_user_admin_secure(socket_t client_socket, const char *us
 int handle_admin_reset_password_secure(socket_t client_socket, const char *user_id_str,
                                        const char *body, const char *request) {
     session_t session;
-
-    if (require_admin(client_socket, request, &session) != 0) {
-        return -1;
-    }
+    REQUIRE_ADMIN(client_socket, request, &session);
 
     int user_id = atoi(user_id_str);
     if (user_id <= 0) {
@@ -1273,10 +1474,7 @@ int handle_admin_reset_password_secure(socket_t client_socket, const char *user_
  */
 int handle_admin_get_videos_secure(socket_t client_socket, const char *request) {
     session_t session;
-
-    if (require_admin(client_socket, request, &session) != 0) {
-        return -1;
-    }
+    REQUIRE_ADMIN(client_socket, request, &session);
 
     char result[16384];
     if (db_get_all_videos_detailed(result, sizeof(result)) == 0) {
@@ -1296,10 +1494,7 @@ int handle_admin_get_videos_secure(socket_t client_socket, const char *request) 
  */
 int handle_admin_delete_video_secure(socket_t client_socket, const char *video_id_str, const char *request) {
     session_t session;
-
-    if (require_admin(client_socket, request, &session) != 0) {
-        return -1;
-    }
+    REQUIRE_ADMIN(client_socket, request, &session);
 
     int video_id = atoi(video_id_str);
     if (video_id <= 0) {
@@ -1312,7 +1507,7 @@ int handle_admin_delete_video_secure(socket_t client_socket, const char *video_i
     if (db_remove_video(video_id) == 0) {
         const char *response = "{\"success\":true,\"message\":\"Video removed from database\"}";
         send_json_response(client_socket, 200, response, strlen(response));
-        printf("[Admin] 영상 DB 제거: ID %d (파일은 유지됨)\n", video_id);
+        LOG_INFO(LOG_CAT_ADMIN, "영상 DB 제거: ID %d (파일은 유지됨)", video_id);
     } else {
         const char *error = "{\"success\":false,\"message\":\"Failed to remove video\"}";
         send_json_response(client_socket, 500, error, strlen(error));
@@ -1327,23 +1522,12 @@ int handle_admin_delete_video_secure(socket_t client_socket, const char *video_i
 int handle_admin_scan_videos_secure(socket_t client_socket, const char *request) {
     session_t session;
     extern server_config_t g_config;
-#ifdef _WIN32
-    extern int scan_and_register_videos_win(const char *video_dir, const char *thumbnail_dir);
-#endif
+    REQUIRE_ADMIN(client_socket, request, &session);
 
-    if (require_admin(client_socket, request, &session) != 0) {
-        return -1;
-    }
+    LOG_INFO(LOG_CAT_ADMIN, "영상 폴더 스캔 요청 (사용자 ID: %d)", session.user_id);
 
-    printf("[Admin] 영상 폴더 스캔 요청 (사용자 ID: %d)\n", session.user_id);
-
-    // 폴더 스캔 및 DB 동기화
-    int count =
-#ifdef _WIN32
-        scan_and_register_videos_win(g_config.upload_dir, g_config.thumbnail_dir);
-#else
-        scan_and_register_videos(g_config.upload_dir, g_config.thumbnail_dir);
-#endif
+    // 폴더 스캔 및 DB 동기화 (플랫폼 통합)
+    int count = scan_and_register_videos(g_config.upload_dir, g_config.thumbnail_dir);
 
     char response[256];
     if (count >= 0) {
@@ -1363,10 +1547,7 @@ int handle_admin_scan_videos_secure(socket_t client_socket, const char *request)
  */
 int handle_admin_stats_secure(socket_t client_socket, const char *request) {
     session_t session;
-
-    if (require_admin(client_socket, request, &session) != 0) {
-        return -1;
-    }
+    REQUIRE_ADMIN(client_socket, request, &session);
 
     char result[1024];
     if (db_get_system_stats(result, sizeof(result)) == 0) {

@@ -16,6 +16,10 @@
 #include "auth.h"
 #include "config.h"
 
+/* 로거 카테고리 기본값 설정 */
+#define LOG_CAT_DEFAULT LOG_CAT_THUMBNAIL
+#include "logger.h"
+
 #ifdef _WIN32
 #define strcasecmp _stricmp
 #endif
@@ -42,13 +46,13 @@ int get_video_duration_safe(const char *video_path) {
 
     // 경로 검증 및 정제
     if (!video_path || !is_safe_command_arg(video_path)) {
-        fprintf(stderr, "잘못된 비디오 경로\n");
+        log_error("잘못된 비디오 경로");
         return -1;
     }
 
     // 파일 존재 여부 검증
     if (!platform_file_exists(video_path)) {
-        fprintf(stderr, "비디오 파일을 찾을 수 없음: %s\n", video_path);
+        log_error("비디오 파일을 찾을 수 없음: %s", video_path);
         return -1;
     }
 
@@ -64,7 +68,7 @@ int get_video_duration_safe(const char *video_path) {
 
     // ffprobe를 안전하게 실행
     if (execute_ffmpeg_safe(args, output, sizeof(output)) != 0) {
-        fprintf(stderr, "비디오 길이 가져오기 실패\n");
+        log_error("비디오 길이 가져오기 실패");
         return -1;
     }
 
@@ -89,13 +93,13 @@ int generate_thumbnail_safe(const char *video_path, const char *output_path, int
     // 경로 정제
     if (sanitize_filename(video_path, safe_video_path, sizeof(safe_video_path)) != 0 &&
         validate_path(video_path, safe_video_path, sizeof(safe_video_path)) != 0) {
-        fprintf(stderr, "잘못된 비디오 경로\n");
+        log_error("잘못된 비디오 경로");
         return -1;
     }
 
     if (sanitize_filename(output_path, safe_output_path, sizeof(safe_output_path)) != 0 &&
         validate_path(output_path, safe_output_path, sizeof(safe_output_path)) != 0) {
-        fprintf(stderr, "잘못된 출력 경로\n");
+        log_error("잘못된 출력 경로");
         return -1;
     }
 
@@ -116,11 +120,11 @@ int generate_thumbnail_safe(const char *video_path, const char *output_path, int
 
     // ffmpeg를 안전하게 실행
     if (execute_ffmpeg_safe(args, NULL, 0) != 0) {
-        fprintf(stderr, "썸네일 생성 실패\n");
+        log_error("썸네일 생성 실패");
         return -1;
     }
 
-    printf("썸네일 생성됨: %s\n", output_path);
+    log_info("썸네일 생성됨: %s", output_path);
     return 0;
 }
 
@@ -141,7 +145,7 @@ int generate_thumbnail_auto(const char *video_path, const char *thumbnail_dir) {
     // 비디오 길이 가져오기
     duration = get_video_duration_safe(video_path);
     if (duration <= 0) {
-        fprintf(stderr, "비디오 길이 가져오기 실패\n");
+        log_error("비디오 길이 가져오기 실패");
         return -1;
     }
 
@@ -227,7 +231,7 @@ int generate_thumbnails_batch(const char *video_dir, const char *thumbnail_dir) 
     // 디렉토리 존재 확인
     if (!platform_directory_exists(video_dir) ||
         !platform_directory_exists(thumbnail_dir)) {
-        fprintf(stderr, "디렉토리를 찾을 수 없음\n");
+        log_error("디렉토리를 찾을 수 없음");
         return -1;
     }
 
@@ -239,6 +243,135 @@ int generate_thumbnails_batch(const char *video_dir, const char *thumbnail_dir) 
     // 디렉토리의 모든 파일 나열 및 처리
     platform_list_directory(video_dir, process_video_file, &ctx);
 
-    printf("썸네일 %d개 생성됨\n", count);
+    log_info("썸네일 %d개 생성됨", count);
     return count;
+}
+
+/* ========== Phase 5.6: 비동기 썸네일 생성 구현 ========== */
+
+#include "thread_pool.h"
+#include "server.h"
+#include "database.h"
+
+/*
+ * 썸네일 작업 구조체 생성
+ */
+thumbnail_task_t* thumbnail_task_create(const char *video_path, const char *thumbnail_dir, int video_id) {
+    if (!video_path || !thumbnail_dir) {
+        return NULL;
+    }
+
+    thumbnail_task_t *task = calloc(1, sizeof(thumbnail_task_t));
+    if (!task) {
+        return NULL;
+    }
+
+    task->video_path = strdup(video_path);
+    task->thumbnail_dir = strdup(thumbnail_dir);
+    task->video_id = video_id;
+    task->on_complete = NULL;
+
+    if (!task->video_path || !task->thumbnail_dir) {
+        thumbnail_task_destroy(task);
+        return NULL;
+    }
+
+    return task;
+}
+
+/*
+ * 썸네일 작업 구조체 해제
+ */
+void thumbnail_task_destroy(thumbnail_task_t *task) {
+    if (!task) return;
+
+    if (task->video_path) free(task->video_path);
+    if (task->thumbnail_dir) free(task->thumbnail_dir);
+    free(task);
+}
+
+/*
+ * 비동기 워커 함수 (스레드 풀에서 실행됨)
+ */
+static void async_thumbnail_worker(void *arg) {
+    thumbnail_task_t *task = (thumbnail_task_t *)arg;
+    if (!task) return;
+
+    log_info("비동기 썸네일 생성 시작: video_id=%d, path=%s",
+             task->video_id, task->video_path);
+
+    // 기존 동기 함수 호출 (코드 재사용)
+    int result = generate_thumbnail_auto(task->video_path, task->thumbnail_dir);
+
+    // 썸네일 경로 생성 (generate_thumbnail_auto와 동일한 로직)
+    char thumbnail_path[512] = "";
+    if (result == 0) {
+        // 파일명에서 확장자 제거
+        const char *base = strrchr(task->video_path, '/');
+        if (!base) base = strrchr(task->video_path, '\\');
+        if (!base) base = task->video_path;
+        else base++;
+
+        char filename[256];
+        strncpy(filename, base, sizeof(filename) - 1);
+        filename[sizeof(filename) - 1] = '\0';
+
+        char *ext = strrchr(filename, '.');
+        if (ext) *ext = '\0';
+
+        // DB 저장용 상대 경로 (public/thumbnails/xxx.jpg)
+        snprintf(thumbnail_path, sizeof(thumbnail_path), "public/thumbnails/%s.jpg", filename);
+
+        log_info("썸네일 생성 완료: video_id=%d, thumbnail=%s", task->video_id, thumbnail_path);
+
+        // DB 업데이트: thumbnail_path 설정
+        extern int db_update_video_thumbnail(int video_id, const char *thumbnail_path);
+        if (db_update_video_thumbnail(task->video_id, thumbnail_path) == 0) {
+            log_info("썸네일 DB 업데이트 완료: video_id=%d", task->video_id);
+        } else {
+            log_error("썸네일 DB 업데이트 실패: video_id=%d", task->video_id);
+        }
+    } else {
+        log_error("썸네일 생성 실패: video_id=%d", task->video_id);
+    }
+
+    // 콜백 호출 (설정된 경우)
+    if (task->on_complete) {
+        task->on_complete(task->video_id, result == 0, thumbnail_path);
+    }
+
+    // 메모리 해제
+    thumbnail_task_destroy(task);
+}
+
+/*
+ * 비동기 썸네일 생성 제출 (스레드 풀 사용)
+ */
+int submit_thumbnail_generation(const char *video_path, const char *thumbnail_dir, int video_id) {
+    thumbnail_task_t *task = thumbnail_task_create(video_path, thumbnail_dir, video_id);
+    if (!task) {
+        log_error("썸네일 작업 구조체 생성 실패");
+        return -1;
+    }
+
+    // 서버 스레드 풀 가져오기
+    extern thread_pool_t* get_server_thread_pool(void);
+    thread_pool_t *pool = get_server_thread_pool();
+    if (!pool) {
+        log_error("썸네일 스레드 풀을 사용할 수 없음");
+        thumbnail_task_destroy(task);
+        return -1;
+    }
+
+    // 스레드 풀에 제출
+    int result = thread_pool_submit_task(pool, async_thumbnail_worker, task);
+
+    if (result != 0) {
+        log_error("썸네일 스레드 풀 제출 실패");
+        thumbnail_task_destroy(task);
+        return -1;
+    }
+
+    log_info("비동기 썸네일 작업 제출 완료: video_id=%d", video_id);
+    return 0;
 }

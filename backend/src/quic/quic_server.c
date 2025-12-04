@@ -14,6 +14,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* 로거 카테고리 기본값 설정 */
+#define LOG_CAT_DEFAULT LOG_CAT_QUIC
+#include "../logger.h"
+
 /* External configuration (from server.c) */
 extern server_config_t g_config;
 
@@ -27,7 +31,7 @@ static void handle_quic_request(quic_connection_t *conn,
                                  const char *path,
                                  const uint8_t *body,
                                  size_t body_len) {
-    printf("[QUIC] Request: %s %s (body: %zu bytes)\n", method, path, body_len);
+    log_debug("QUIC Request: %s %s (body: %zu bytes)", method, path, body_len);
 
     /* Route to HTTP/3 handler */
     http3_handle_request(conn, stream, method, path, body, body_len);
@@ -36,13 +40,13 @@ static void handle_quic_request(quic_connection_t *conn,
 quic_server_t* quic_server_init_from_config(void) {
     /* Check if QUIC is enabled in config */
     if (!g_config.quic_enabled) {
-        printf("[QUIC] QUIC is disabled in configuration\n");
+        log_info("[QUIC] QUIC is disabled in configuration");
         return NULL;
     }
 
     /* Initialize QUIC subsystem */
     if (quic_init() < 0) {
-        fprintf(stderr, "[QUIC] Failed to initialize QUIC subsystem\n");
+        log_error("[QUIC] Failed to initialize QUIC subsystem");
         return NULL;
     }
 
@@ -61,7 +65,7 @@ quic_server_t* quic_server_init_from_config(void) {
     /* Create server */
     quic_server_t *server = quic_server_create(&config);
     if (!server) {
-        fprintf(stderr, "[QUIC] Failed to create QUIC server\n");
+        log_error("[QUIC] Failed to create QUIC server");
         quic_cleanup();
         return NULL;
     }
@@ -80,15 +84,15 @@ int quic_server_run(quic_server_t *server) {
 
     /* Start server */
     if (quic_server_start(server) < 0) {
-        fprintf(stderr, "[QUIC] Failed to start QUIC server\n");
+        log_error("[QUIC] Failed to start QUIC server");
         return -1;
     }
 
-    printf("[QUIC] Server running on UDP port %d\n", server->config.port);
-    printf("[QUIC] 0-RTT: %s\n", server->config.enable_0rtt ? "enabled" : "disabled");
-    printf("[QUIC] Congestion Control: %s\n",
+    log_info("[QUIC] Server running on UDP port %d", server->config.port);
+    log_info("[QUIC] 0-RTT: %s", server->config.enable_0rtt ? "enabled" : "disabled");
+    log_info("[QUIC] Congestion Control: %s",
            server->config.cc_algo == QUIC_CC_BBR ? "BBR" : "CUBIC");
-    printf("[QUIC] Connection Migration: %s\n",
+    log_info("[QUIC] Connection Migration: %s",
            server->config.enable_migration ? "enabled" : "disabled");
 
     /* Main event loop */
@@ -97,7 +101,7 @@ int quic_server_run(quic_server_t *server) {
         if (events < 0) {
             /* Error occurred */
             if (server->running) {
-                fprintf(stderr, "[QUIC] Error processing events\n");
+                log_error("[QUIC] Error processing events");
             }
             break;
         }
@@ -109,12 +113,12 @@ int quic_server_run(quic_server_t *server) {
 void* quic_server_thread(void *arg) {
     (void)arg;
 
-    printf("[QUIC] Starting QUIC server thread...\n");
+    log_info("[QUIC] Starting QUIC server thread...");
 
     /* Initialize server from config */
     quic_server_t *server = quic_server_init_from_config();
     if (!server) {
-        fprintf(stderr, "[QUIC] Failed to initialize QUIC server from config\n");
+        log_error("[QUIC] Failed to initialize QUIC server from config");
         return NULL;
     }
 
@@ -126,7 +130,7 @@ void* quic_server_thread(void *arg) {
     quic_cleanup();
     g_quic_server = NULL;
 
-    printf("[QUIC] QUIC server thread terminated\n");
+    log_info("[QUIC] QUIC server thread terminated");
     return NULL;
 }
 
@@ -135,16 +139,16 @@ PLATFORM_THREAD_RETURN PLATFORM_THREAD_CALL quic_server_thread_entry(void *arg) 
     quic_server_t *server = (quic_server_t *)arg;
 
     if (!server) {
-        fprintf(stderr, "[QUIC] Invalid server argument for thread entry\n");
+        log_error("[QUIC] Invalid server argument for thread entry");
         return PLATFORM_THREAD_RETURN_VALUE;
     }
 
-    printf("[QUIC] QUIC server thread started\n");
+    log_info("[QUIC] QUIC server thread started");
 
     /* Run server event loop */
     quic_server_run(server);
 
-    printf("[QUIC] QUIC server thread terminated\n");
+    log_info("[QUIC] QUIC server thread terminated");
     return PLATFORM_THREAD_RETURN_VALUE;
 }
 

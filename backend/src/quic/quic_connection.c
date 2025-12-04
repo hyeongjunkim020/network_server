@@ -12,8 +12,39 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* 로거 카테고리 기본값 설정 */
+#define LOG_CAT_DEFAULT LOG_CAT_QUIC
+#include "../logger.h"
+
 /* Forward declaration */
 int quic_http3_init(quic_connection_t *conn);
+
+/* ★★★ Stream Close 콜백: 요청 취소 이벤트 추적 ★★★
+ * 클라이언트가 스트림을 닫거나 취소할 때 호출
+ * - H3_REQUEST_CANCELLED (0x10c): 시킹 시 정상적인 취소 → DEBUG
+ * - H3_NO_ERROR (0x100): 정상 종료 → DEBUG
+ * - 기타 에러 코드: 실제 문제일 수 있음 → WARN
+ */
+static int h3_stream_close(nghttp3_conn *conn, int64_t stream_id,
+                           uint64_t app_error_code, void *conn_user_data,
+                           void *stream_user_data) {
+    (void)conn;
+    (void)conn_user_data;
+    (void)stream_user_data;
+
+    /* 정상적인 취소 (시킹 등)는 DEBUG 레벨로 */
+    if (app_error_code == H3_NO_ERROR) {
+        log_debug("[HTTP/3] Stream %lld closed normally", (long long)stream_id);
+    } else if (app_error_code == H3_REQUEST_CANCELLED) {
+        log_debug("[HTTP/3] Stream %lld cancelled by client (normal seek behavior)",
+                  (long long)stream_id);
+    } else {
+        /* 실제 에러는 WARN 레벨로 */
+        log_warn("[HTTP/3] Stream %lld closed with error: 0x%llx",
+                 (long long)stream_id, (unsigned long long)app_error_code);
+    }
+    return 0;
+}
 
 /* ★★★ ACK 콜백: 안전한 버퍼 관리를 위한 nghttp3 공식 패턴 ★★★
  * nghttp3가 데이터 전송 완료 후 ACK 수신 시 호출
@@ -34,7 +65,7 @@ static int h3_acked_stream_data(nghttp3_conn *conn, int64_t stream_id,
         if (stream->is_file_stream && stream->file_length > 0) {
             double progress = (double)stream->acked_offset / stream->file_length * 100.0;
             if ((int)progress % 25 == 0 && progress > 0) {
-                printf("[QUIC] Stream %lld ACK progress: %.1f%% (%lld/%lld bytes)\n",
+                log_debug("[QUIC] Stream %lld ACK progress: %.1f%% (%lld/%lld bytes)",
                        (long long)stream_id, progress,
                        (long long)stream->acked_offset,
                        (long long)stream->file_length);
@@ -54,6 +85,7 @@ int quic_http3_init(quic_connection_t *conn) {
     callbacks.end_headers = http3_on_end_headers;
     callbacks.recv_data = http3_on_recv_data;
     callbacks.end_stream = http3_on_end_stream;
+    callbacks.stream_close = h3_stream_close;           /* ★ 스트림 종료/취소 콜백 */
     callbacks.acked_stream_data = h3_acked_stream_data;  /* ★ ACK 콜백 등록 */
 
     /* Initialize settings */
@@ -66,7 +98,7 @@ int quic_http3_init(quic_connection_t *conn) {
     int rv = nghttp3_conn_server_new(&conn->http3_conn, &callbacks, &settings,
                                      NULL, conn);
     if (rv < 0) {
-        fprintf(stderr, "[QUIC] nghttp3_conn_server_new failed: %s\n",
+        log_error("[QUIC] nghttp3_conn_server_new failed: %s",
                 nghttp3_strerror(rv));
         return -1;
     }
@@ -79,7 +111,7 @@ int quic_http3_init(quic_connection_t *conn) {
     if (params) {
         nghttp3_conn_set_max_client_streams_bidi(conn->http3_conn,
                                                   params->initial_max_streams_bidi);
-        printf("[QUIC] Set max_client_streams_bidi: %llu\n",
+        log_debug("[QUIC] Set max_client_streams_bidi: %llu",
                (unsigned long long)params->initial_max_streams_bidi);
     }
 
@@ -115,11 +147,9 @@ int quic_http3_init(quic_connection_t *conn) {
         return -1;
     }
 
-    printf("[QUIC] HTTP/3 initialized on connection:\n");
-    printf("  - Control stream ID: %lld\n", (long long)ctrl_stream_id);
-    printf("  - QPACK encoder stream ID: %lld\n", (long long)qpack_enc_stream_id);
-    printf("  - QPACK decoder stream ID: %lld\n", (long long)qpack_dec_stream_id);
-    printf("[QUIC] HTTP/3 SETTINGS frame queued for transmission\n");
+    log_info("[QUIC] HTTP/3 initialized: ctrl=%lld, qpack_enc=%lld, qpack_dec=%lld",
+            (long long)ctrl_stream_id, (long long)qpack_enc_stream_id, (long long)qpack_dec_stream_id);
+    log_debug("[QUIC] HTTP/3 SETTINGS frame queued for transmission");
     return 0;
 }
 

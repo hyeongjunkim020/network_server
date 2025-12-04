@@ -193,3 +193,88 @@ int platform_path_join(const char *path1, const char *path2,
 
     return 0;
 }
+
+/*
+ * 파일 복사 (Phase 5.3)
+ */
+int platform_copy_file(const char *src_path, const char *dest_path) {
+    if (!src_path || !dest_path) return -1;
+
+#ifdef _WIN32
+    // Windows: CopyFileA 사용
+    return CopyFileA(src_path, dest_path, FALSE) ? 0 : -1;
+#else
+    // POSIX: 버퍼를 통한 복사
+    FILE *src = fopen(src_path, "rb");
+    if (!src) {
+        return -1;
+    }
+
+    FILE *dest = fopen(dest_path, "wb");
+    if (!dest) {
+        fclose(src);
+        return -1;
+    }
+
+    char buffer[8192];
+    size_t bytes;
+    int success = 1;
+
+    while ((bytes = fread(buffer, 1, sizeof(buffer), src)) > 0) {
+        if (fwrite(buffer, 1, bytes, dest) != bytes) {
+            success = 0;
+            break;
+        }
+    }
+
+    // 읽기 오류 확인
+    if (ferror(src)) {
+        success = 0;
+    }
+
+    fclose(src);
+    fclose(dest);
+
+    // 실패 시 대상 파일 삭제
+    if (!success) {
+        unlink(dest_path);
+        return -1;
+    }
+
+    return 0;
+#endif
+}
+
+/*
+ * 파일 이동 (Phase 5.3)
+ * 같은 파일시스템: rename, 다른 파일시스템: 복사 후 삭제
+ */
+int platform_move_file(const char *src_path, const char *dest_path) {
+    if (!src_path || !dest_path) return -1;
+
+#ifdef _WIN32
+    // Windows: MoveFileEx 사용 (MOVEFILE_COPY_ALLOWED로 다른 드라이브 간 이동 지원)
+    if (MoveFileExA(src_path, dest_path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) {
+        return 0;
+    }
+    return -1;
+#else
+    // POSIX: rename 시도 (같은 파일시스템에서만 작동)
+    if (rename(src_path, dest_path) == 0) {
+        return 0;
+    }
+
+    // EXDEV (다른 파일시스템): 복사 후 삭제
+    if (errno == EXDEV) {
+        if (platform_copy_file(src_path, dest_path) == 0) {
+            if (unlink(src_path) == 0) {
+                return 0;
+            }
+            // 원본 삭제 실패 시 대상도 삭제
+            unlink(dest_path);
+        }
+    }
+
+    return -1;
+#endif
+}

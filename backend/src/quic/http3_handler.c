@@ -13,7 +13,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <cjson/cJSON.h>
+
+/* 로거 카테고리 기본값 설정 */
+#define LOG_CAT_DEFAULT LOG_CAT_HTTP3
+#include "../logger.h"
 
 /* Maximum request body size */
 #define MAX_REQUEST_BODY (10 * 1024 * 1024)  /* 10MB */
@@ -37,6 +42,59 @@ static void http3_handle_stream_request(quic_connection_t *conn,
 static void http3_handle_static_file(quic_connection_t *conn,
                                      quic_stream_t *stream,
                                      const char *path);
+static int http3_serve_html_with_nonce(quic_stream_t *stream,
+                                       const char *html_path);
+
+/*
+ * 문자열 내 모든 플레이스홀더를 실제 값으로 치환 (Phase 8.5)
+ * 반환: 새로 할당된 결과 문자열 (호출자가 free 해야 함), 실패 시 NULL
+ */
+static char* http3_replace_all_placeholder(const char *source, const char *placeholder, const char *replacement) {
+    if (!source || !placeholder || !replacement) return NULL;
+
+    size_t src_len = strlen(source);
+    size_t ph_len = strlen(placeholder);
+    size_t rep_len = strlen(replacement);
+
+    if (ph_len == 0) {
+        char *result = (char*)malloc(src_len + 1);
+        if (result) strcpy(result, source);
+        return result;
+    }
+
+    int count = 0;
+    const char *pos = source;
+    while ((pos = strstr(pos, placeholder)) != NULL) {
+        count++;
+        pos += ph_len;
+    }
+
+    if (count == 0) {
+        char *result = (char*)malloc(src_len + 1);
+        if (result) strcpy(result, source);
+        return result;
+    }
+
+    size_t result_size = src_len + (count * (rep_len > ph_len ? rep_len - ph_len : 0)) + 1;
+    char *result = (char*)malloc(result_size);
+    if (!result) return NULL;
+
+    char *dest = result;
+    pos = source;
+    const char *next;
+
+    while ((next = strstr(pos, placeholder)) != NULL) {
+        size_t chunk_len = next - pos;
+        memcpy(dest, pos, chunk_len);
+        dest += chunk_len;
+        memcpy(dest, replacement, rep_len);
+        dest += rep_len;
+        pos = next + ph_len;
+    }
+
+    strcpy(dest, pos);
+    return result;
+}
 
 /* nghttp3 callback: Receive header
  * 주의: HTTP request 헤더 콜백 - bidi 스트림에서만 호출되어야 함 */
@@ -50,7 +108,7 @@ int http3_on_recv_header(nghttp3_conn *h3conn, int64_t stream_id,
 
     /* Uni-stream에서 header 콜백이 호출되면 버그 */
     if (!ngtcp2_is_bidi_stream(stream_id)) {
-        fprintf(stderr, "[HTTP/3 WARNING] recv_header called for uni-stream %lld (unexpected)\n",
+        log_warn("[HTTP/3] recv_header called for uni-stream %lld (unexpected)",
                 (long long)stream_id);
         return 0;
     }
@@ -136,7 +194,7 @@ int http3_on_recv_data(nghttp3_conn *h3conn, int64_t stream_id,
        - nghttp3가 내부적으로 처리함
        - 여기에 도달하면 버그이므로 경고 출력 */
     if (!ngtcp2_is_bidi_stream(stream_id)) {
-        fprintf(stderr, "[HTTP/3 WARNING] recv_data called for uni-stream %lld (unexpected)\n",
+        log_warn("[HTTP/3] recv_data called for uni-stream %lld (unexpected)",
                 (long long)stream_id);
         return 0;  /* nghttp3 내부 처리에 맡김 */
     }
@@ -152,7 +210,7 @@ int http3_on_recv_data(nghttp3_conn *h3conn, int64_t stream_id,
 
     /* Append to receive buffer */
     if (stream->recv_buf_len + datalen > MAX_REQUEST_BODY) {
-        fprintf(stderr, "[HTTP/3] Request body too large (%zu + %zu > %d)\n",
+        log_error("[HTTP/3] Request body too large (%zu + %zu > %d)",
                 stream->recv_buf_len, datalen, MAX_REQUEST_BODY);
         return NGHTTP3_ERR_CALLBACK_FAILURE;  /* Body too large */
     }
@@ -171,7 +229,7 @@ int http3_on_recv_data(nghttp3_conn *h3conn, int64_t stream_id,
 
         uint8_t *new_buf = realloc(stream->recv_buf, new_size);
         if (!new_buf) {
-            fprintf(stderr, "[HTTP/3] Failed to allocate receive buffer (%zu bytes)\n", new_size);
+            log_error("[HTTP/3] Failed to allocate receive buffer (%zu bytes)", new_size);
             /* Free original buffer to prevent leak, reset buffer state */
             free(stream->recv_buf);
             stream->recv_buf = NULL;
@@ -215,14 +273,14 @@ void http3_handle_request(quic_connection_t *conn,
                           const char *path,
                           const uint8_t *body,
                           size_t body_len) {
-    printf("[HTTP/3] %s %s (body: %zu bytes)\n", method, path, body_len);
+    log_info("[HTTP/3] %s %s (body: %zu bytes)", method, path, body_len);
 
     /* Update server statistics */
     conn->server->total_requests++;
 
     /* Handle OPTIONS (CORS preflight) */
     if (strcmp(method, "OPTIONS") == 0) {
-        const char *origin = g_config.cors_origin[0] ? g_config.cors_origin : "*";
+        const char *origin = g_config.cors_origin;  /* Phase 9.1: 폴백 제거 */
         const char *headers[][2] = {
             {"access-control-allow-origin", origin},
             {"vary", "Origin"},
@@ -252,6 +310,12 @@ void http3_handle_request(quic_connection_t *conn,
     /* Route static file requests */
     if (strncmp(path, "/public/", 8) == 0) {
         http3_handle_static_file(conn, stream, path);
+        return;
+    }
+
+    /* Phase 8.5: Route root path to index.html with CSP nonce */
+    if (strcmp(path, "/") == 0 || strcmp(path, "/index.html") == 0) {
+        http3_serve_html_with_nonce(stream, "../frontend/dist/index.html");
         return;
     }
 
@@ -367,36 +431,64 @@ static void http3_handle_videos(quic_stream_t *stream) {
     free(result);
 }
 
-/* Parse Range header (bytes=start-end) */
+/* Parse Range header (bytes=start-end) - Security hardened for overflow protection */
 static int http3_parse_range_header(const char *range_header, int64_t file_size,
                                     int64_t *out_start, int64_t *out_end) {
+    /* Security: Validate file_size to prevent integer underflow/overflow */
+    if (file_size <= 0 || file_size > (INT64_MAX / 2)) {
+        return -1;
+    }
+
     if (!range_header || strncmp(range_header, "bytes=", 6) != 0) {
         return -1;
     }
 
     const char *range = range_header + 6;
     int64_t start = 0, end = file_size - 1;
+    char *endptr = NULL;
 
     if (range[0] == '-') {
         /* bytes=-500 means last 500 bytes */
-        int64_t suffix_len = strtoll(range + 1, NULL, 10);
-        if (suffix_len > 0 && suffix_len <= file_size) {
-            start = file_size - suffix_len;
+        errno = 0;
+        int64_t suffix_len = strtoll(range + 1, &endptr, 10);
+        /* Security: Reject parse errors, overflow, zero, and negative values */
+        if (endptr == range + 1 || errno == ERANGE || suffix_len <= 0) {
+            return -1;
         }
+        /* Security: Clamp suffix_len to file_size to prevent underflow */
+        if (suffix_len > file_size) {
+            suffix_len = file_size;
+        }
+        start = file_size - suffix_len;
     } else {
         /* bytes=start-end or bytes=start- */
         char *dash = strchr(range, '-');
         if (!dash) return -1;
 
-        start = strtoll(range, NULL, 10);
+        errno = 0;
+        start = strtoll(range, &endptr, 10);
+        /* Security: Reject parse errors, overflow, and negative values */
+        if (endptr == range || errno == ERANGE || start < 0) {
+            return -1;
+        }
+
         if (dash[1] != '\0') {
-            end = strtoll(dash + 1, NULL, 10);
+            errno = 0;
+            end = strtoll(dash + 1, &endptr, 10);
+            /* Security: Check for parse errors, overflow, and invalid values */
+            if (endptr == dash + 1 || errno == ERANGE || end < 0) {
+                return -1;
+            }
         }
     }
 
-    /* Validate range */
+    /* Security: Strict range validation */
     if (start < 0 || start >= file_size) return -1;
-    if (end < start || end >= file_size) end = file_size - 1;
+    if (end < start) return -1;  /* Invalid range */
+    if (end >= file_size) end = file_size - 1;  /* Clamp to file bounds */
+
+    /* Security: Prevent Content-Length overflow when calculating (end - start + 1) */
+    if (end > INT64_MAX - 1 || (end - start) > INT64_MAX - 1) return -1;
 
     *out_start = start;
     *out_end = end;
@@ -412,7 +504,7 @@ static void http3_handle_stream_request(quic_connection_t *conn,
     /* Extract video ID from path */
     int video_id = 0;
     if (sscanf(path, "/stream/%d", &video_id) != 1) {
-        fprintf(stderr, "[HTTP/3 STREAM] Invalid video ID in path: %s\n", path);
+        log_error("[HTTP/3 STREAM] Invalid video ID in path: %s", path);
         quic_http3_send_error(stream, 400, "Invalid video ID");
         return;
     }
@@ -420,7 +512,7 @@ static void http3_handle_stream_request(quic_connection_t *conn,
     char result[4096];
     int db_ret = db_get_video_info(video_id, result, sizeof(result));
     if (db_ret != 0) {
-        fprintf(stderr, "[HTTP/3] Video %d not found\n", video_id);
+        log_error("[HTTP/3] Video %d not found", video_id);
         quic_http3_send_error(stream, 404, "Video not found");
         return;
     }
@@ -439,37 +531,215 @@ static void http3_handle_stream_request(quic_connection_t *conn,
         return;
     }
 
+    /* Security: Validate file path to prevent directory traversal */
+    char safe_path[512];
+    if (validate_path(file_path_json->valuestring, safe_path, sizeof(safe_path)) != 0) {
+        log_error("[HTTP/3 SECURITY] Path traversal attempt blocked: %s", file_path_json->valuestring);
+        cJSON_Delete(json);
+        quic_http3_send_error(stream, 403, "Forbidden");
+        return;
+    }
+
     /* Build full file path (server runs from backend/, files are in ../public/) */
     char full_path[512];
-    snprintf(full_path, sizeof(full_path), "../%s", file_path_json->valuestring);
-    fprintf(stderr, "[HTTP/3] Stream video %d: %s\n", video_id, full_path);
+    snprintf(full_path, sizeof(full_path), "../%s", safe_path);
+    log_info("[HTTP/3] Stream video %d: %s", video_id, full_path);
 
-    /* Check for Range header and send file with Range support */
-    if (stream->range_header[0] != '\0') {
-        http3_send_file_range(stream, full_path, stream->range_header);
-    } else {
-        http3_send_file(stream, full_path, 0, -1);
-    }
+    /* Use unified file serving with automatic Range detection */
+    http3_serve_file(stream, full_path);
     cJSON_Delete(json);
 }
 
-/* Handle static file request */
+/* Handle static file request - now with Range support */
 static void http3_handle_static_file(quic_connection_t *conn,
                                      quic_stream_t *stream,
                                      const char *path) {
     (void)conn;
 
+    /* Security: Validate path to prevent directory traversal
+     * path starts with "/public/", so we validate the part after "/" */
+    const char *relative_path = path + 1;  /* Skip leading "/" -> "public/..." */
+    char safe_path[512];
+    if (validate_path(relative_path, safe_path, sizeof(safe_path)) != 0) {
+        log_error("[HTTP/3 SECURITY] Path traversal attempt blocked: %s", path);
+        quic_http3_send_error(stream, 403, "Forbidden");
+        return;
+    }
+
     /* Build full file path */
     char file_path[512];
-    snprintf(file_path, sizeof(file_path), "..%s", path);
+    snprintf(file_path, sizeof(file_path), "../%s", safe_path);
 
-    http3_send_file(stream, file_path, 0, -1);
+    /* Use unified file serving with automatic Range detection */
+    http3_serve_file(stream, file_path);
 }
 
 /* Send JSON response */
 int http3_send_json(quic_stream_t *stream, int status, const char *json) {
     return quic_http3_send_response(stream, status, "application/json",
                                     (const uint8_t *)json, strlen(json));
+}
+
+/* ============================================================================
+ * Unified File Serving Function
+ *
+ * Automatically detects Range header and sends appropriate response:
+ * - 206 Partial Content with Content-Range if Range header present
+ * - 200 OK full file if no Range header
+ *
+ * This eliminates code duplication between http3_send_file() and
+ * http3_send_file_range(), ensuring consistent Range handling across
+ * all file serving endpoints (/stream/, /public/).
+ * ============================================================================
+ */
+int http3_serve_file(quic_stream_t *stream, const char *path) {
+    /* Check concurrent file stream limit */
+    if (stream->conn) {
+        int active_file_streams = 0;
+        quic_stream_t *s = stream->conn->streams;
+        while (s) {
+            if (s->is_file_stream && s->state == QUIC_STREAM_STATE_OPEN) {
+                active_file_streams++;
+            }
+            s = s->next;
+        }
+        if (active_file_streams >= MAX_CONCURRENT_FILE_STREAMS) {
+            log_info("[HTTP/3] Too many concurrent file streams (%d/%d), rejecting request",
+                   active_file_streams, MAX_CONCURRENT_FILE_STREAMS);
+            return quic_http3_send_error(stream, 503, "Too many concurrent streams");
+        }
+    }
+
+    /* Open file */
+    FILE *file = fopen(path, "rb");
+    if (!file) {
+        return quic_http3_send_error(stream, 404, "File not found");
+    }
+
+    /* Get file size */
+    fseek(file, 0, SEEK_END);
+    int64_t file_size = ftell(file);
+    fseek(file, 0, SEEK_SET);
+
+    /* Determine content type from extension */
+    const char *ext = strrchr(path, '.');
+    const char *content_type = "application/octet-stream";
+    if (ext) {
+        if (strcmp(ext, ".mp4") == 0) content_type = "video/mp4";
+        else if (strcmp(ext, ".webm") == 0) content_type = "video/webm";
+        else if (strcmp(ext, ".mkv") == 0) content_type = "video/x-matroska";
+        else if (strcmp(ext, ".avi") == 0) content_type = "video/x-msvideo";
+        else if (strcmp(ext, ".mov") == 0) content_type = "video/quicktime";
+        else if (strcmp(ext, ".jpg") == 0 || strcmp(ext, ".jpeg") == 0)
+            content_type = "image/jpeg";
+        else if (strcmp(ext, ".png") == 0) content_type = "image/png";
+        else if (strcmp(ext, ".gif") == 0) content_type = "image/gif";
+    }
+
+    /* Check for Range header - this is the key decision point */
+    bool has_range = (stream->range_header[0] != '\0');
+    int64_t range_start = 0;
+    int64_t range_end = file_size - 1;
+    int http_status = 200;
+
+    if (has_range) {
+        /* Parse Range header */
+        if (http3_parse_range_header(stream->range_header, file_size,
+                                     &range_start, &range_end) != 0) {
+            fclose(file);
+            return quic_http3_send_error(stream, 416, "Range Not Satisfiable");
+        }
+        http_status = 206;  /* Partial Content */
+    }
+
+    int64_t content_length = range_end - range_start + 1;
+
+    /* Allocate double buffers for async streaming */
+    if (quic_init_file_stream_buffers(stream) < 0) {
+        fclose(file);
+        return quic_http3_send_error(stream, 500, "Memory allocation failed");
+    }
+
+    /* Store file handle and metadata in stream for async reading */
+    stream->file_handle = file;
+    stream->file_offset = range_start;
+    stream->file_length = content_length;
+    stream->file_sent = 0;
+    stream->file_read = 0;
+    stream->file_provided = 0;
+    stream->eof_flag_set = false;
+    stream->acked_offset = 0;
+    stream->is_file_stream = true;
+
+    /* Seek to range start */
+    if (range_start > 0) {
+        fseek(file, (long)range_start, SEEK_SET);
+    }
+
+    /* Build header values in stream's persistent buffers to avoid use-after-free
+     * (nghttp3 may reference these pointers after function returns) */
+    snprintf(stream->content_length_str, sizeof(stream->content_length_str),
+             "%lld", (long long)content_length);
+
+    /* CORS origin from config */
+    const char *origin = g_config.cors_origin;  /* Phase 9.1: 폴백 제거 */
+
+    /* Build headers array - different for 200 vs 206 */
+    if (has_range) {
+        /* 206 Partial Content - include Content-Range header */
+        snprintf(stream->content_range_str, sizeof(stream->content_range_str),
+                 "bytes %lld-%lld/%lld",
+                 (long long)range_start, (long long)range_end, (long long)file_size);
+
+        const char *headers[][2] = {
+            {"content-type", content_type},
+            {"content-length", stream->content_length_str},
+            {"content-range", stream->content_range_str},
+            {"accept-ranges", "bytes"},
+            {"access-control-allow-origin", origin},
+            {"access-control-allow-credentials", "true"},
+            {"access-control-expose-headers", "Content-Length, Content-Range, Accept-Ranges"},
+            {"vary", "Origin"},
+            {NULL, NULL}
+        };
+
+        if (quic_http3_send_headers(stream, http_status, headers) < 0) {
+            goto cleanup_error;
+        }
+
+        /* DEBUG: Range 요청은 시킹 시 빈번하게 발생하므로 DEBUG 레벨 */
+        log_debug("[HTTP/3] 206 Range: %s (bytes %lld-%lld/%lld)",
+               path, (long long)range_start, (long long)range_end, (long long)file_size);
+    } else {
+        /* 200 OK - full file, no Content-Range */
+        const char *headers[][2] = {
+            {"content-type", content_type},
+            {"content-length", stream->content_length_str},
+            {"accept-ranges", "bytes"},
+            {"access-control-allow-origin", origin},
+            {"access-control-allow-credentials", "true"},
+            {"access-control-expose-headers", "Content-Length, Accept-Ranges"},
+            {"vary", "Origin"},
+            {NULL, NULL}
+        };
+
+        if (quic_http3_send_headers(stream, http_status, headers) < 0) {
+            goto cleanup_error;
+        }
+
+        /* DEBUG: 파일 서빙 로그 (빈번함) */
+        log_debug("[HTTP/3] 200 OK: %s (%lld bytes)", path, (long long)file_size);
+    }
+
+    /* Data will be sent via quic_read_data_callback when nghttp3 requests it */
+    return 0;
+
+cleanup_error:
+    fclose(file);
+    quic_cleanup_file_stream_buffers(stream);
+    stream->file_handle = NULL;
+    stream->is_file_stream = false;
+    return -1;
 }
 
 /* Send file with Range support (206 Partial Content) */
@@ -486,7 +756,7 @@ int http3_send_file_range(quic_stream_t *stream, const char *path,
             s = s->next;
         }
         if (active_file_streams >= MAX_CONCURRENT_FILE_STREAMS) {
-            printf("[HTTP/3] Too many concurrent file streams (%d/%d), rejecting request\n",
+            log_info("[HTTP/3] Too many concurrent file streams (%d/%d), rejecting request",
                    active_file_streams, MAX_CONCURRENT_FILE_STREAMS);
             return quic_http3_send_error(stream, 503, "Too many concurrent streams");
         }
@@ -553,7 +823,7 @@ int http3_send_file_range(quic_stream_t *stream, const char *path,
              "%lld", (long long)content_length);
 
     /* CORS origin from config */
-    const char *origin = g_config.cors_origin[0] ? g_config.cors_origin : "*";
+    const char *origin = g_config.cors_origin;  /* Phase 9.1: 폴백 제거 */
 
     /* Send 206 Partial Content headers */
     const char *headers[][2] = {
@@ -577,7 +847,8 @@ int http3_send_file_range(quic_stream_t *stream, const char *path,
         return -1;
     }
 
-    printf("[HTTP/3] Range streaming: %s (bytes %lld-%lld/%lld)\n",
+    /* DEBUG: Range 스트리밍 로그 (빈번함) */
+    log_debug("[HTTP/3] Range streaming: %s (bytes %lld-%lld/%lld)",
            path, (long long)range_start, (long long)range_end, (long long)file_size);
 
     return 0;
@@ -600,7 +871,7 @@ int http3_send_file(quic_stream_t *stream, const char *path,
             s = s->next;
         }
         if (active_file_streams >= MAX_CONCURRENT_FILE_STREAMS) {
-            printf("[HTTP/3] Too many concurrent file streams (%d/%d), rejecting request\n",
+            log_info("[HTTP/3] Too many concurrent file streams (%d/%d), rejecting request",
                    active_file_streams, MAX_CONCURRENT_FILE_STREAMS);
             return quic_http3_send_error(stream, 503, "Too many concurrent streams");
         }
@@ -662,7 +933,7 @@ int http3_send_file(quic_stream_t *stream, const char *path,
              (long long)length);
 
     /* CORS origin from config */
-    const char *origin = g_config.cors_origin[0] ? g_config.cors_origin : "*";
+    const char *origin = g_config.cors_origin;  /* Phase 9.1: 폴백 제거 */
 
     const char *headers[][2] = {
         {"content-type", content_type},
@@ -685,9 +956,121 @@ int http3_send_file(quic_stream_t *stream, const char *path,
     }
 
     /* Data will be sent via quic_read_data_callback when nghttp3 requests it */
-    printf("[HTTP/3] File streaming started: %s (%lld bytes)\n",
+    /* DEBUG: 파일 스트리밍 시작 로그 (빈번함) */
+    log_debug("[HTTP/3] File streaming started: %s (%lld bytes)",
            path, (long long)length);
 
+    return 0;
+}
+
+/*
+ * CSP nonce를 삽입한 index.html 서빙 (Phase 8.5)
+ * 플레이스홀더 %CSP_NONCE%를 실제 nonce 값으로 치환
+ */
+static int http3_serve_html_with_nonce(quic_stream_t *stream,
+                                       const char *html_path) {
+    /* 1. CSP nonce 생성 */
+    char nonce[32];
+    if (generate_csp_nonce(nonce, sizeof(nonce)) != 0) {
+        quic_http3_send_error(stream, 500, "Nonce generation failed");
+        return -1;
+    }
+
+    /* 2. index.html 파일 열기 */
+    FILE *file = fopen(html_path, "rb");
+    if (!file) {
+        /* fallback 경로 시도 */
+        char fallback_path[512];
+        snprintf(fallback_path, sizeof(fallback_path), "../frontend/index.html");
+        file = fopen(fallback_path, "rb");
+        if (!file) {
+            log_error("[HTTP/3] index.html not found: %s", html_path);
+            quic_http3_send_error(stream, 404, "index.html not found");
+            return -1;
+        }
+    }
+
+    /* 3. 파일 크기 확인 */
+    fseek(file, 0, SEEK_END);
+    long file_size = ftell(file);
+    fseek(file, 0, SEEK_SET);
+
+    if (file_size <= 0 || file_size > 1024 * 1024) {  /* 최대 1MB */
+        fclose(file);
+        quic_http3_send_error(stream, 500, "Invalid file size");
+        return -1;
+    }
+
+    /* 4. 파일 내용 읽기 */
+    char *html_content = (char*)malloc(file_size + 1);
+    if (!html_content) {
+        fclose(file);
+        quic_http3_send_error(stream, 500, "Memory allocation failed");
+        return -1;
+    }
+
+    size_t bytes_read = fread(html_content, 1, file_size, file);
+    fclose(file);
+    html_content[bytes_read] = '\0';
+
+    /* 5. 플레이스홀더 치환 (%CSP_NONCE% -> 실제 nonce) */
+    char *result = http3_replace_all_placeholder(html_content, "%CSP_NONCE%", nonce);
+    free(html_content);
+
+    if (!result) {
+        quic_http3_send_error(stream, 500, "Template processing failed");
+        return -1;
+    }
+
+    size_t result_len = strlen(result);
+
+    /* 6. Content-Length 문자열 생성 */
+    snprintf(stream->content_length_str, sizeof(stream->content_length_str),
+             "%zu", result_len);
+
+    /* 7. CSP 헤더 생성 (nonce 포함) */
+    snprintf(stream->csp_header_buffer, sizeof(stream->csp_header_buffer),
+             "default-src 'self'; script-src 'self' 'nonce-%s'; "
+             "style-src 'self' 'nonce-%s'; img-src 'self' data: blob:; "
+             "media-src 'self' blob:; connect-src 'self' ws: wss:",
+             nonce, nonce);
+
+    /* 8. CORS origin */
+    const char *origin = g_config.cors_origin;  /* Phase 9.1: 폴백 제거 */
+
+    /* 9. HTTP/3 헤더 배열 (보안 헤더 포함) */
+    const char *headers[][2] = {
+        {"content-type", "text/html; charset=utf-8"},
+        {"content-length", stream->content_length_str},
+        {"cache-control", "no-cache"},
+        /* CORS 헤더 */
+        {"access-control-allow-origin", origin},
+        {"access-control-allow-credentials", "true"},
+        {"vary", "Origin"},
+        /* 보안 헤더 (Phase 8.5) */
+        {"x-content-type-options", "nosniff"},
+        {"x-frame-options", "DENY"},
+        {"x-xss-protection", "1; mode=block"},
+        {"strict-transport-security", "max-age=31536000; includeSubDomains"},
+        {"content-security-policy", stream->csp_header_buffer},
+        {"referrer-policy", "strict-origin-when-cross-origin"},
+        {NULL, NULL}
+    };
+
+    /* 10. 헤더 전송 */
+    if (quic_http3_send_headers(stream, 200, headers) < 0) {
+        free(result);
+        return -1;
+    }
+
+    /* 11. HTML 바디 전송 */
+    if (quic_http3_send_body(stream, (const uint8_t*)result, result_len, true) < 0) {
+        free(result);
+        return -1;
+    }
+
+    free(result);
+    log_info("[HTTP/3] Served index.html with CSP nonce");
     return 0;
 }
 

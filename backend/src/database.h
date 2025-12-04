@@ -7,13 +7,17 @@
 #define DATABASE_H
 
 #include <sqlite3.h>
-
-// 데이터베이스 연결
-extern sqlite3 *db_connection;
+#include "db_pool.h"
 
 // 데이터베이스 함수
 int init_database();
 void cleanup_database();
+
+// DB 풀 접근 함수 (api.c 등에서 사용)
+db_pool_t* db_get_pool(void);
+
+// JSON 이스케이프 함수 (JSON Injection 방지)
+void json_escape_string(const char *src, char *dest, size_t dest_size);
 
 // 사용자 관련
 int db_authenticate_user(const char *username, const char *password);
@@ -60,6 +64,7 @@ int db_add_video(const char *title, const char *file_path, const char *thumbnail
 int db_remove_video(int video_id); // DB에서만 제거
 int db_video_exists_by_path(const char *file_path); // 중복 확인
 int db_update_video_paths(int video_id, const char *file_path, const char *thumbnail_path);
+int db_update_video_thumbnail(int video_id, const char *thumbnail_path); // Phase 5.6: 썸네일 경로 업데이트
 int db_get_all_videos_detailed(char *result, size_t max_size); // 관리자용 상세 목록
 int scan_and_register_videos(const char *video_dir, const char *thumbnail_dir); // 폴더 스캔 및 등록
 

@@ -63,10 +63,12 @@ CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_watch_history_user ON watch_history(user_id);
 CREATE INDEX IF NOT EXISTS idx_watch_history_video ON watch_history(video_id);
 
--- 초기 관리자 계정 생성
+-- 초기 관리자 계정 생성 (bcrypt 해시 사용)
+-- 기본 비밀번호: admin123 (프로덕션에서는 반드시 변경하세요!)
 INSERT OR IGNORE INTO users (username, password, email, is_admin)
-VALUES ('admin', 'admin123', 'admin@example.com', 1);
+VALUES ('admin', '$2b$10$A3hBH9a3WQlUpr8t.k9GTOBkWHL39Eue2tULcg8RvaZg/0fkfFEmO', 'admin@example.com', 1);
 
--- 테스트 사용자 계정 생성
+-- 테스트 사용자 계정 생성 (bcrypt 해시 사용)
+-- 기본 비밀번호: user123 (프로덕션에서는 반드시 변경하세요!)
 INSERT OR IGNORE INTO users (username, password, email, is_admin)
-VALUES ('user1', 'user123', 'user1@example.com', 0);
+VALUES ('user1', '$2b$10$H01SgL/B7aGfAIjTelwg0u73/5lkDZGEB10vdy1VSVB6Bu56GdtUm', 'user1@example.com', 0);

@@ -48,13 +48,25 @@ int sanitize_filename(const char *filename, char *safe_filename, size_t safe_siz
 int generate_secure_random(char *buffer, size_t size);
 int is_safe_command_arg(const char *arg);
 
-// 요청 속도 제한
-int check_rate_limit(const char *ip_address);
-int increment_rate_limit(const char *ip_address);
-
 // CORS 및 보안 헤더
 void add_security_headers(char *response, size_t response_size);
+void add_security_headers_with_nonce(char *response, size_t response_size, const char *nonce);
 void add_cors_headers(char *response, size_t response_size);
+
+// CSP nonce 생성 (매 요청마다 고유한 nonce)
+#define CSP_NONCE_SIZE 24  // base64(16bytes) = 22-24자
+int generate_csp_nonce(char *nonce, size_t nonce_size);
+
+// CSRF 토큰 관리 (Double Submit Cookie 패턴)
+int generate_csrf_token(char *token, size_t token_size);
+int verify_csrf_token(const char *cookie_token, const char *header_token);
+
+// JWT HttpOnly 쿠키 관리
+void add_jwt_cookie_header(char *response, size_t response_size, const char *token, int max_age);
+void add_csrf_cookie_header(char *response, size_t response_size, const char *token, int max_age);
+void add_clear_cookies_header(char *response, size_t response_size);
+int extract_cookie_value(const char *cookie_header, const char *cookie_name,
+                         char *value, size_t value_size);
 
 // 설정 파일 로딩
 int load_env_config(void);
@@ -68,10 +80,10 @@ typedef struct server_config_s {
     char db_path[256];
     char upload_dir[256];
     char thumbnail_dir[256];
+    char temp_upload_dir[256];  // Phase 5.3: 임시 업로드 디렉토리
     char cors_origin[256];
+    char csp_policy[512];
     int session_timeout;
-    int rate_limit_window;
-    int rate_limit_max;
     char ffmpeg_path[256];
     char ffprobe_path[256];
     int thumbnail_time_offset;
@@ -85,6 +97,11 @@ typedef struct server_config_s {
     int quic_cc_algo;           // 0: cubic, 1: bbr
     int quic_enable_migration;
 #endif
+    // Logging 설정
+    int log_level;              // log_level_t 값 (0=DEBUG ~ 5=NONE)
+    char log_file[256];         // 로그 파일 경로
+    size_t log_max_size;        // 최대 로그 파일 크기
+    int log_backup_count;       // 백업 파일 개수
 } server_config_t;
 
 extern server_config_t g_config;

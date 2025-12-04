@@ -22,7 +22,7 @@ int send_conflict_response(socket_t client_socket, const char *message);
 int json_parse_string(const char *json, const char *key, char *out_value, size_t max_len);
 int json_parse_int(const char *json, const char *key, int *out_value);
 int json_parse_double(const char *json, const char *key, double *out_value);
-bool json_parse_bool(const char *json, const char *key, bool *out_value);
+int json_parse_bool(const char *json, const char *key, bool *out_value);
 char* json_extract_object(const char *json, const char *key);
 
 // 요청 검증 헬퍼 함수

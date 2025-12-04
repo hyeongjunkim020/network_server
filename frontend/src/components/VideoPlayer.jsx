@@ -112,6 +112,7 @@ const VideoPlayer = () => {
   const saveIntervalRef = useRef(null);
   const previewBusyRef = useRef(false);
   const previewTargetRef = useRef(null);
+  const seekDebounceRef = useRef(null);  // 시킹 debounce 타이머
 
   const [video, setVideo] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -281,6 +282,15 @@ const VideoPlayer = () => {
     return () => clearInterval(saveIntervalRef.current);
   }, [id]);
 
+  // Cleanup debounce timer on unmount
+  useEffect(() => {
+    return () => {
+      if (seekDebounceRef.current) {
+        clearTimeout(seekDebounceRef.current);
+      }
+    };
+  }, []);
+
   useEffect(() => {
     const handleBeforeUnload = () => {
       if (videoRef.current) {
@@ -402,7 +412,18 @@ const VideoPlayer = () => {
     if (!progressRef.current || !videoRef.current || !duration) return;
     const rect = progressRef.current.getBoundingClientRect();
     const percent = (event.clientX - rect.left) / rect.width;
-    videoRef.current.currentTime = Math.min(Math.max(percent, 0), 1) * duration;
+    const targetTime = Math.min(Math.max(percent, 0), 1) * duration;
+
+    // 150ms debounce: 빠른 시킹 시 과도한 Range 요청 방지
+    if (seekDebounceRef.current) {
+      clearTimeout(seekDebounceRef.current);
+    }
+    seekDebounceRef.current = setTimeout(() => {
+      if (videoRef.current) {
+        videoRef.current.currentTime = targetTime;
+      }
+      seekDebounceRef.current = null;
+    }, 150);
   };
 
   const requestPreviewFrame = (time) => {
