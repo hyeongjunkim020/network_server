@@ -32,6 +32,9 @@ data/*.db
 data/*.db-shm
 data/*.db-wal
 
+# QUIC retry secret (security key - never commit)
+data/.retry_secret
+
 # Temporary files
 temp/
 *.tmp
