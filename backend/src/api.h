@@ -51,9 +51,10 @@ int authenticate_request(const char *request, session_t *session);
  *
  * @param client_socket 클라이언트 소켓 디스크립터
  * @param body 요청 본문 (사용자명과 비밀번호를 포함한 JSON)
+ * @param full_request 전체 HTTP 요청 (클라이언트 IP 추출용)
  * @return 성공 시 0, 실패 시 -1
  */
-int handle_login_secure(socket_t client_socket, const char *body);
+int handle_login_secure(socket_t client_socket, const char *body, const char *full_request);
 
 /**
  * 사용자 회원가입 엔드포인트 처리

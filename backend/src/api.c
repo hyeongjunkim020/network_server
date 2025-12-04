@@ -104,6 +104,52 @@ static int get_header_value(const char *request, const char *header_name, char *
 }
 
 /*
+ * 클라이언트 IP 주소 추출
+ * 우선순위: X-Forwarded-For > X-Real-IP > getpeername
+ * 프록시/로드밸런서 환경에서 실제 클라이언트 IP를 얻기 위함
+ */
+static void get_client_ip(socket_t sock, const char *full_request, char *ip_out, size_t ip_len) {
+    if (!ip_out || ip_len == 0) return;
+    ip_out[0] = '\0';
+
+    // 1. X-Forwarded-For 헤더 확인 (프록시 환경)
+    char xff[256] = {0};
+    if (full_request && get_header_value(full_request, "X-Forwarded-For", xff, sizeof(xff)) == 0 && xff[0]) {
+        // 첫 번째 IP 추출 (콤마로 분리된 경우: "client, proxy1, proxy2")
+        char *comma = strchr(xff, ',');
+        if (comma) *comma = '\0';
+        // 앞뒤 공백 제거
+        char *start = xff;
+        while (*start == ' ') start++;
+        char *end = start + strlen(start) - 1;
+        while (end > start && *end == ' ') *end-- = '\0';
+        strncpy(ip_out, start, ip_len - 1);
+        ip_out[ip_len - 1] = '\0';
+        return;
+    }
+
+    // 2. X-Real-IP 헤더 확인
+    char xri[64] = {0};
+    if (full_request && get_header_value(full_request, "X-Real-IP", xri, sizeof(xri)) == 0 && xri[0]) {
+        strncpy(ip_out, xri, ip_len - 1);
+        ip_out[ip_len - 1] = '\0';
+        return;
+    }
+
+    // 3. 소켓에서 직접 추출 (getpeername)
+    struct sockaddr_in addr;
+    socklen_t addr_len = sizeof(addr);
+    if (getpeername(sock, (struct sockaddr*)&addr, &addr_len) == 0) {
+        inet_ntop(AF_INET, &addr.sin_addr, ip_out, (socklen_t)ip_len);
+        return;
+    }
+
+    // 4. 실패 시 기본값
+    strncpy(ip_out, "unknown", ip_len - 1);
+    ip_out[ip_len - 1] = '\0';
+}
+
+/*
  * HTTP 요청에서 Cookie 헤더 추출
  */
 static int get_cookie_header(const char *request, char *cookie_header, size_t cookie_size) {
@@ -222,7 +268,7 @@ static int parse_json_string_safe(const char *json, const char *key, char *value
 /*
  * 비밀번호 해싱을 사용한 로그인 요청 처리
  */
-int handle_login_secure(socket_t client_socket, const char *body) {
+int handle_login_secure(socket_t client_socket, const char *body, const char *full_request) {
     char username[64];
     char password[128];
     char password_hash[256];
@@ -258,9 +304,13 @@ int handle_login_secure(socket_t client_socket, const char *body) {
         return send_server_error_response(client_socket, "Failed to generate CSRF token");
     }
 
+    // 클라이언트 IP 추출 (프록시 환경 지원)
+    char client_ip[64] = {0};
+    get_client_ip(client_socket, full_request, client_ip, sizeof(client_ip));
+
     // 세션 생성
     session_t new_session;
-    create_session(user_id, is_admin, "127.0.0.1", &new_session);
+    create_session(user_id, is_admin, client_ip, &new_session);
 
     // JSON 응답 본문 (하위 호환성 유지: 토큰도 본문에 포함)
     snprintf(response, sizeof(response),
@@ -590,7 +640,7 @@ int handle_api_request_secure(socket_t client_socket, const char *path, const ch
 
     // 공개 엔드포인트 (인증 불필요)
     if (strcmp(path, "/api/login") == 0 && strcmp(method, "POST") == 0) {
-        return handle_login_secure(client_socket, body);
+        return handle_login_secure(client_socket, body, full_request);
     }
 
     if (strcmp(path, "/api/register") == 0 && strcmp(method, "POST") == 0) {

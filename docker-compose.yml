@@ -1,0 +1,45 @@
+# OTT Streaming Server - Docker Compose (로컬 개발용)
+# 로컬 테스트: docker-compose up --build
+# 프로덕션 배포: docker-compose -f docker-compose.prod.yml up -d
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: ott-backend
+    ports:
+      - "${HOST_API_PORT:-3009}:3001"        # HTTP API
+      - "${HOST_QUIC_PORT:-4001}:3002/udp"   # QUIC Streaming
+    volumes:
+      - ./data:/data
+      - ./public/videos:/public/videos
+      - ./public/thumbnails:/public/thumbnails
+      - ./logs:/logs
+      - ./certs/quic/local:/certs:ro    # 로컬용 인증서
+    env_file:
+      - .env
+    # environment 섹션 제거 - 모든 값이 .env에서 로드됨
+    restart: unless-stopped
+    networks:
+      - ott-network
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:3009}
+        VITE_QUIC_URL: ${VITE_QUIC_URL:-https://localhost:4001}
+    container_name: ott-frontend
+    ports:
+      - "${HOST_FRONTEND_PORT:-4000}:3000"
+    depends_on:
+      - backend
+    restart: unless-stopped
+    networks:
+      - ott-network
+
+networks:
+  ott-network:
+    driver: bridge

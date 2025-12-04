@@ -32,7 +32,7 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
 
   // Use VITE_API_URL from .env or fallback to default
-  const apiUrl = env.VITE_API_URL || 'http://localhost:8080'
+  const apiUrl = env.VITE_API_URL || 'http://localhost:3009'
   const frontendPort = parseInt(env.VITE_PORT) || 5173
 
   return {

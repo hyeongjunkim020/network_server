@@ -35,7 +35,7 @@ const AdminNav = () => {
   const handleLogout = async () => {
     try {
       // 서버에 로그아웃 요청 (쿠키 삭제)
-      await fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:19080'}/api/logout`, {
+      await fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:3009'}/api/logout`, {
         method: 'POST',
         credentials: 'include'
       });

@@ -3,7 +3,7 @@
 
 export const CONFIG = {
   // API Configuration
-  API_BASE_URL: import.meta.env.VITE_API_URL || 'http://localhost:19080',
+  API_BASE_URL: import.meta.env.VITE_API_URL || 'http://localhost:3009',
   API_TIMEOUT: parseInt(import.meta.env.VITE_API_TIMEOUT) || 30000,
 
   // QUIC/HTTP3 Configuration
