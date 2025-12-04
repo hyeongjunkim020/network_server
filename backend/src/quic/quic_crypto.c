@@ -174,6 +174,7 @@ int quic_crypto_store_session_ticket(quic_connection_t *conn,
 
     memcpy(conn->session_ticket, ticket, ticket_len);
     conn->session_ticket_len = ticket_len;
+    conn->session_ticket_created_at = time(NULL);  /* Phase 4: TTL start time */
 
     return 0;
 }
@@ -197,6 +198,36 @@ int quic_crypto_load_session_ticket(quic_connection_t *conn,
     *ticket_len = conn->session_ticket_len;
 
     return 0;
+}
+
+/**
+ * Check if session ticket is still valid based on TTL (Phase 4)
+ * Uses QUIC_SESSION_TICKET_LIFETIME from config.h (86400 seconds = 24 hours)
+ */
+bool quic_crypto_is_ticket_valid(quic_connection_t *conn) {
+    if (!conn || !conn->session_ticket) {
+        return false;
+    }
+
+    time_t now = time(NULL);
+    time_t age = now - conn->session_ticket_created_at;
+
+    return age < QUIC_SESSION_TICKET_LIFETIME;
+}
+
+/**
+ * Clear expired session ticket and free memory (Phase 4)
+ */
+void quic_crypto_clear_expired_ticket(quic_connection_t *conn) {
+    if (!conn) {
+        return;
+    }
+
+    free(conn->session_ticket);
+    conn->session_ticket = NULL;
+    conn->session_ticket_len = 0;
+    conn->session_ticket_created_at = 0;
+    conn->early_data_accepted = false;
 }
 
 int quic_crypto_update_key(quic_connection_t *conn) {

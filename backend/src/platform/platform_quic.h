@@ -23,6 +23,7 @@
 #include "platform_network.h"
 #include "platform_thread.h"
 #include "../config.h"
+#include "../quic/quic_hashtable.h"
 
 /* Magic value for validating quic_connection_t pointers */
 #define QUIC_CONN_MAGIC 0x51435543u  /* 'QUCQ' */
@@ -36,6 +37,10 @@
 #define QUIC_MAX_PKTLEN 1350
 #define QUIC_STREAM_BUFFER_SIZE 65536
 #define QUIC_FILE_BUFFER_COUNT 4   /* Moderate buffering to keep pipeline full */
+
+/* Stream index configuration - for O(1) lookup (Phase 3) */
+#define QUIC_MAX_STREAMS_PER_CONN 256
+#define QUIC_USE_STREAM_INDEX 1  /* Rollback flag: set to 0 to revert to linked list */
 
 /* Forward declarations */
 typedef struct quic_server_s quic_server_t;
@@ -205,14 +210,19 @@ struct quic_connection_s {
     ngtcp2_tstamp last_activity;
     ngtcp2_tstamp handshake_completed;
 
-    /* Streams */
-    quic_stream_t *streams;
+    /* Streams - dual structure (Phase 3) */
+    quic_stream_t *streams;                              /* Linked list for iteration/cleanup */
+#if QUIC_USE_STREAM_INDEX
+    quic_stream_t *stream_index[QUIC_MAX_STREAMS_PER_CONN]; /* Index array for O(1) lookup */
+#endif
+    size_t stream_count;                                 /* Active stream count */
     int64_t next_stream_id;
 
     /* 0-RTT support */
     bool early_data_accepted;
     uint8_t *session_ticket;
     size_t session_ticket_len;
+    time_t session_ticket_created_at;  /* Phase 4: TTL management timestamp */
 
     /* Connection migration */
     bool migration_enabled;
@@ -252,8 +262,13 @@ struct quic_server_s {
     /* TLS context */
     SSL_CTX *ssl_ctx;
 
+    /* O(1) connection lookup hash table (Phase 2) */
+#if QUIC_USE_CONN_HASH
+    quic_conn_hash_t conn_hash;
+#endif
+
     /* Active connections - protected by connections_mutex */
-    quic_connection_t *connections;
+    quic_connection_t *connections;           /* Linked list for iteration/cleanup */
     size_t connection_count;
     platform_mutex_t connections_mutex;  /* Mutex for thread-safe connection list access */
 

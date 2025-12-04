@@ -8,6 +8,7 @@
 #include "platform_quic.h"
 #include "platform_thread.h"
 #include "../auth.h"  /* For g_config.cors_origin */
+#include "../quic/quic_crypto.h"  /* Phase 4: Session ticket TTL functions */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,15 +30,56 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/time.h>
+#include <sys/stat.h>  /* chmod() for file permissions */
 #endif
 
 /* ============================================
  * Utility Functions
  * ============================================ */
 
-/* Secret for generating/verifying Retry token */
+/* ============================================
+ * Retry Secret Persistence (Phase 1)
+ * ============================================ */
+#define QUIC_USE_FILE_SECRET 1  /* Set to 0 for memory-only mode (rollback) */
+
+/* ============================================
+ * Session Ticket TTL Management (Phase 4)
+ * ============================================ */
+#define QUIC_USE_SESSION_TTL 1  /* Set to 0 to disable session ticket TTL checks */
+
+#if QUIC_USE_FILE_SECRET
+/* Retry secret file path and structure */
+#define RETRY_SECRET_PATH "../data/.retry_secret"
+#define RETRY_SECRET_VERSION 1
+#define RETRY_SECRET_TTL (7 * 24 * 3600)  /* 7 days */
+
+typedef struct {
+    uint8_t version;
+    uint8_t secret[32];
+    int64_t created_at;
+} retry_secret_file_t;
+
+static retry_secret_file_t g_retry_secret_data;
+static bool g_retry_secret_initialized = false;
+#else
+/* Legacy: memory-only retry secret */
 static uint8_t g_retry_secret[32];
 static bool g_retry_secret_initialized = false;
+#endif
+
+#if QUIC_USE_STREAM_INDEX
+/**
+ * Stream ID → array index conversion (Phase 3)
+ * QUIC Stream ID rule: increments by 4 (bidi client: 0,4,8,12,...)
+ * Thus stream_id >> 2 gives 0,1,2,3... indices
+ */
+static inline int quic_stream_index(int64_t stream_id) {
+    if (stream_id < 0) return -1;
+    int idx = (int)(stream_id >> 2);  /* /4: QUIC stream ID rule */
+    if (idx >= QUIC_MAX_STREAMS_PER_CONN) return -1;
+    return idx;
+}
+#endif
 
 ngtcp2_tstamp quic_timestamp(void) {
 #ifdef _WIN32
@@ -132,10 +174,17 @@ static int quic_send_retry(quic_server_t *server, const ngtcp2_pkt_hd *hd,
     }
 
     uint8_t token[NGTCP2_CRYPTO_MAX_RETRY_TOKENLEN];
+#if QUIC_USE_FILE_SECRET
+    ngtcp2_ssize tokenlen = ngtcp2_crypto_generate_retry_token(
+        token, g_retry_secret_data.secret, sizeof(g_retry_secret_data.secret), hd->version,
+        (const ngtcp2_sockaddr *)remote_addr, remote_addrlen,
+        &retry_scid, &hd->dcid, quic_timestamp());
+#else
     ngtcp2_ssize tokenlen = ngtcp2_crypto_generate_retry_token(
         token, g_retry_secret, sizeof(g_retry_secret), hd->version,
         (const ngtcp2_sockaddr *)remote_addr, remote_addrlen,
         &retry_scid, &hd->dcid, quic_timestamp());
+#endif
     if (tokenlen < 0) {
         log_error("[QUIC] Failed to generate retry token");
         return -1;
@@ -175,6 +224,103 @@ static ngtcp2_conn* quic_get_conn(ngtcp2_crypto_conn_ref *conn_ref) {
     return qconn->conn;
 }
 
+/* ============================================
+ * Retry Secret File I/O (Phase 1)
+ * ============================================ */
+#if QUIC_USE_FILE_SECRET
+
+/**
+ * Load retry secret from file
+ * Returns 0 on success, -1 if file doesn't exist or is invalid
+ */
+static int load_retry_secret(void) {
+    FILE *fp = fopen(RETRY_SECRET_PATH, "rb");
+    if (!fp) {
+        return -1;  /* File doesn't exist, need to generate */
+    }
+
+    retry_secret_file_t data;
+    size_t nread = fread(&data, sizeof(data), 1, fp);
+    fclose(fp);
+
+    if (nread != 1) {
+        log_warn("[QUIC] Retry secret file corrupted, regenerating");
+        return -1;
+    }
+
+    /* Version check */
+    if (data.version != RETRY_SECRET_VERSION) {
+        log_warn("[QUIC] Retry secret version mismatch (%d vs %d), regenerating",
+                 data.version, RETRY_SECRET_VERSION);
+        return -1;
+    }
+
+    /* TTL check */
+    time_t now = time(NULL);
+    time_t age = now - (time_t)data.created_at;
+    if (age > RETRY_SECRET_TTL || age < 0) {
+        log_info("[QUIC] Retry secret expired (age=%ld seconds), regenerating", (long)age);
+        return -1;
+    }
+
+    memcpy(&g_retry_secret_data, &data, sizeof(data));
+    log_info("[QUIC] Loaded retry secret from file (age: %ld seconds)", (long)age);
+    return 0;
+}
+
+/**
+ * Save retry secret to file with secure permissions
+ * Returns 0 on success, -1 on error
+ */
+static int save_retry_secret(void) {
+    FILE *fp = fopen(RETRY_SECRET_PATH, "wb");
+    if (!fp) {
+        log_error("[QUIC] Failed to create retry secret file: %s", strerror(errno));
+        return -1;
+    }
+
+    size_t written = fwrite(&g_retry_secret_data, sizeof(g_retry_secret_data), 1, fp);
+    fclose(fp);
+
+    if (written != 1) {
+        log_error("[QUIC] Failed to write retry secret file");
+        return -1;
+    }
+
+    /* Set secure file permissions (owner read/write only) */
+#ifndef _WIN32
+    if (chmod(RETRY_SECRET_PATH, 0600) != 0) {
+        log_warn("[QUIC] Failed to set file permissions: %s", strerror(errno));
+    }
+#endif
+
+    log_info("[QUIC] Saved retry secret to file");
+    return 0;
+}
+
+/**
+ * Generate new retry secret and save to file
+ * Returns 0 on success, -1 on generation failure (file save failure is non-fatal)
+ */
+static int generate_and_save_retry_secret(void) {
+    g_retry_secret_data.version = RETRY_SECRET_VERSION;
+    g_retry_secret_data.created_at = (int64_t)time(NULL);
+
+    if (quic_random_bytes(g_retry_secret_data.secret, sizeof(g_retry_secret_data.secret)) != 0) {
+        log_error("[QUIC] Failed to generate retry secret");
+        return -1;
+    }
+
+    /* Attempt to persist (non-fatal if fails) */
+    if (save_retry_secret() != 0) {
+        log_warn("[QUIC] Could not persist retry secret, using memory only");
+    }
+
+    return 0;
+}
+
+#endif /* QUIC_USE_FILE_SECRET */
+
 int quic_init(void) {
     /* Initialize OpenSSL */
     SSL_library_init();
@@ -185,10 +331,22 @@ int quic_init(void) {
         return -1;
     }
     if (!g_retry_secret_initialized) {
+#if QUIC_USE_FILE_SECRET
+        /* Phase 1: File-based persistent retry secret */
+        if (load_retry_secret() != 0) {
+            /* File doesn't exist or is invalid, generate new */
+            if (generate_and_save_retry_secret() != 0) {
+                log_error("[QUIC] Failed to initialize retry token secret");
+                return -1;
+            }
+        }
+#else
+        /* Legacy: Memory-only retry secret */
         if (quic_random_bytes(g_retry_secret, sizeof(g_retry_secret)) != 0) {
             log_error("[QUIC] Failed to initialize retry token secret");
             return -1;
         }
+#endif
         g_retry_secret_initialized = true;
     }
     return 0;
@@ -396,6 +554,14 @@ static int stream_open_cb(ngtcp2_conn *conn, int64_t stream_id,
     }
     stream->stream_id = stream_id;
     stream->state = QUIC_STREAM_STATE_OPEN;
+
+#if QUIC_USE_STREAM_INDEX
+    /* Phase 3: Add to index array for O(1) lookup */
+    int idx = quic_stream_index(stream_id);
+    if (idx >= 0) {
+        qconn->stream_index[idx] = stream;
+    }
+#endif
 
     return 0;
 }
@@ -832,11 +998,31 @@ quic_stream_t* quic_stream_create(quic_connection_t *conn) {
     stream->next = conn->streams;
     conn->streams = stream;
 
+#if QUIC_USE_STREAM_INDEX
+    /* Note: stream_id is set by caller after creation, index will be updated there */
+#endif
+    conn->stream_count++;
+
     return stream;
 }
 
 quic_stream_t* quic_connection_find_stream(quic_connection_t *conn,
                                            int64_t stream_id) {
+    if (!conn) return NULL;
+
+#if QUIC_USE_STREAM_INDEX
+    /* Phase 3: O(1) lookup via index array */
+    int idx = quic_stream_index(stream_id);
+    if (idx >= 0 && idx < QUIC_MAX_STREAMS_PER_CONN) {
+        quic_stream_t *stream = conn->stream_index[idx];
+        if (stream && stream->stream_id == stream_id) {
+            return stream;
+        }
+    }
+    /* Fallback: uni-stream or index overflow */
+#endif
+
+    /* Original linked list traversal (fallback or when index disabled) */
     quic_stream_t *stream = conn->streams;
     while (stream) {
         if (stream->stream_id == stream_id) {
@@ -905,6 +1091,16 @@ void quic_stream_close(quic_stream_t *stream) {
     }
     stream->state = QUIC_STREAM_STATE_CLOSED;
     stream->closed_at = time(NULL);  /* Phase 6.3: record closure time for grace period */
+
+#if QUIC_USE_STREAM_INDEX
+    /* Phase 3: Remove from index array */
+    if (stream->conn) {
+        int idx = quic_stream_index(stream->stream_id);
+        if (idx >= 0 && stream->conn->stream_index[idx] == stream) {
+            stream->conn->stream_index[idx] = NULL;
+        }
+    }
+#endif
 }
 
 /* ============================================
@@ -1080,6 +1276,7 @@ static quic_connection_t* quic_connection_create(quic_server_t *server,
     conn->magic = QUIC_CONN_MAGIC;
     conn->server = server;
     conn->state = QUIC_CONN_STATE_IDLE;
+    /* Phase 3: stream_index and stream_count are zero-initialized by calloc */
     conn->socket = server->socket;
 
     /* Copy addresses */
@@ -1259,6 +1456,13 @@ static void quic_connection_destroy(quic_connection_t *conn) {
     quic_stream_t *stream = conn->streams;
     while (stream) {
         quic_stream_t *next = stream->next;
+#if QUIC_USE_STREAM_INDEX
+        /* Phase 3: Clear index entry */
+        int idx = quic_stream_index(stream->stream_id);
+        if (idx >= 0) {
+            conn->stream_index[idx] = NULL;
+        }
+#endif
         quic_stream_destroy(stream);
         stream = next;
     }
@@ -1325,7 +1529,15 @@ quic_connection_t* quic_server_find_connection(quic_server_t *server,
         return NULL;
     }
 
-    /* Lock mutex for thread-safe access */
+#if QUIC_USE_CONN_HASH
+    /* O(1) hash table lookup (Phase 2) */
+    quic_connection_t *found = quic_conn_hash_find(&server->conn_hash, dcid);
+    if (found && quic_connection_check(found, "find_connection") != 0) {
+        return NULL;  /* Invalid connection */
+    }
+    return found;
+#else
+    /* O(n) linked list fallback */
     platform_mutex_lock(&server->connections_mutex);
     quic_connection_t *conn = server->connections;
     quic_connection_t *found = NULL;
@@ -1340,6 +1552,7 @@ quic_connection_t* quic_server_find_connection(quic_server_t *server,
     platform_mutex_unlock(&server->connections_mutex);
 
     return found;
+#endif
 }
 
 /* Find connection for short header packets by matching DCID bytes */
@@ -1350,6 +1563,24 @@ static quic_connection_t* quic_server_find_connection_short(quic_server_t *serve
         return NULL;
     }
 
+#if QUIC_USE_CONN_HASH
+    /* O(1) hash table lookup (Phase 2) */
+    /* Extract DCID from short header packet */
+    size_t dcidlen = QUIC_CID_LEN;  /* Server's fixed CID length */
+    if (buflen < 1 + dcidlen) {
+        return NULL;
+    }
+
+    ngtcp2_cid dcid;
+    ngtcp2_cid_init(&dcid, buf + 1, dcidlen);
+
+    quic_connection_t *found = quic_conn_hash_find(&server->conn_hash, &dcid);
+    if (found && quic_connection_check(found, "find_connection_short") != 0) {
+        return NULL;  /* Invalid connection */
+    }
+    return found;
+#else
+    /* O(n) linked list fallback */
     platform_mutex_lock(&server->connections_mutex);
     quic_connection_t *conn = server->connections;
     quic_connection_t *found = NULL;
@@ -1367,6 +1598,7 @@ static quic_connection_t* quic_server_find_connection_short(quic_server_t *serve
     platform_mutex_unlock(&server->connections_mutex);
 
     return found;
+#endif
 }
 
 /* ============================================
@@ -1775,6 +2007,18 @@ quic_server_t* quic_server_create(const quic_server_config_t *config) {
         return NULL;
     }
 
+#if QUIC_USE_CONN_HASH
+    /* Initialize O(1) connection lookup hash table (Phase 2) */
+    if (quic_conn_hash_init(&server->conn_hash) != 0) {
+        log_error("[QUIC] Failed to initialize connection hash table");
+        platform_mutex_destroy(&server->connections_mutex);
+        platform_socket_close(server->socket);
+        SSL_CTX_free(server->ssl_ctx);
+        free(server);
+        return NULL;
+    }
+#endif
+
     log_info("[QUIC] Server created on port %d", config->port);
     return server;
 }
@@ -1830,6 +2074,11 @@ void quic_server_destroy(quic_server_t *server) {
     server->connections = NULL;
     server->connection_count = 0;
     platform_mutex_unlock(&server->connections_mutex);
+
+#if QUIC_USE_CONN_HASH
+    /* Destroy connection hash table (Phase 2) */
+    quic_conn_hash_destroy(&server->conn_hash);
+#endif
 
     /* Close socket */
     if (server->socket != INVALID_SOCKET_VALUE) {
@@ -1934,9 +2183,22 @@ int quic_server_process_events(quic_server_t *server, int timeout_ms) {
                     /* DEBUG: zombie 스트림 정리 빈번함 */
                     log_debug("[QUIC] Removed %d zombie stream(s) from connection", cleaned_zombies);
                 }
+
+#if QUIC_USE_SESSION_TTL
+                /* Phase 4: Clear expired session tickets (TTL = 24 hours) */
+                if (conn->session_ticket != NULL && !quic_crypto_is_ticket_valid(conn)) {
+                    log_debug("[QUIC] Session ticket expired for connection, clearing");
+                    quic_crypto_clear_expired_ticket(conn);
+                }
+#endif
             }
 
             if (should_remove) {
+#if QUIC_USE_CONN_HASH
+                /* Remove from O(1) lookup hash table (Phase 2) */
+                quic_conn_hash_remove(&server->conn_hash, &conn->scid);
+#endif
+
                 /* Remove connection from list */
                 if (conn->prev) {
                     conn->prev->next = conn->next;
@@ -2012,11 +2274,19 @@ int quic_server_process_events(quic_server_t *server, int timeout_ms) {
         }
 
         /* 토큰 있음 → 검증 */
+#if QUIC_USE_FILE_SECRET
+        int vret = ngtcp2_crypto_verify_retry_token(
+            &odcid, hd.token, hd.tokenlen,
+            g_retry_secret_data.secret, sizeof(g_retry_secret_data.secret), hd.version,
+            (const ngtcp2_sockaddr *)&remote_addr, remote_addrlen,
+            &hd.dcid, 10 * NGTCP2_SECONDS, quic_timestamp());
+#else
         int vret = ngtcp2_crypto_verify_retry_token(
             &odcid, hd.token, hd.tokenlen,
             g_retry_secret, sizeof(g_retry_secret), hd.version,
             (const ngtcp2_sockaddr *)&remote_addr, remote_addrlen,
             &hd.dcid, 10 * NGTCP2_SECONDS, quic_timestamp());
+#endif
         if (vret != 0) {
             log_error("[QUIC] Retry token validation failed");
             return 0;
@@ -2047,6 +2317,12 @@ int quic_server_process_events(quic_server_t *server, int timeout_ms) {
         server->connections = conn;
         server->connection_count++;
         server->total_connections++;
+
+#if QUIC_USE_CONN_HASH
+        /* Add to O(1) lookup hash table (Phase 2) */
+        quic_conn_hash_insert(&server->conn_hash, &conn->scid, conn);
+#endif
+
         platform_mutex_unlock(&server->connections_mutex);
 
         log_info("[QUIC] New connection from %s",

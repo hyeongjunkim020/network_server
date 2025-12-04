@@ -167,6 +167,7 @@ set(SOURCES
 if(ENABLE_QUIC)
     list(APPEND SOURCES
         src/platform/platform_quic.c
+        src/quic/quic_hashtable.c
         src/quic/quic_server.c
         src/quic/quic_connection.c
         src/quic/quic_stream.c

@@ -40,6 +40,10 @@ int quic_crypto_load_session_ticket(quic_connection_t *conn,
                                     uint8_t *ticket,
                                     size_t *ticket_len);
 
+/* Session ticket TTL validation (Phase 4) */
+bool quic_crypto_is_ticket_valid(quic_connection_t *conn);
+void quic_crypto_clear_expired_ticket(quic_connection_t *conn);
+
 /* Key update */
 int quic_crypto_update_key(quic_connection_t *conn);
 
