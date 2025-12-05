@@ -27,8 +27,7 @@ CMakeCache.txt
 mysql_data/
 *.sql.backup
 
-# SQLite database files (local data)
-data/*.db
+# SQLite database files (temp files only - main .db is tracked for easy setup)
 data/*.db-shm
 data/*.db-wal
 
