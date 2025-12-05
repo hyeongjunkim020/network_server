@@ -326,8 +326,8 @@ int quic_init(void) {
     SSL_library_init();
     SSL_load_error_strings();
     OpenSSL_add_all_algorithms();
-    if (ngtcp2_crypto_ossl_init() != 0) {
-        log_error("[QUIC] Failed to initialize ngtcp2 OpenSSL crypto");
+    if (ngtcp2_crypto_quictls_init() != 0) {
+        log_error("[QUIC] Failed to initialize ngtcp2 QuicTLS crypto");
         return -1;
     }
     if (!g_retry_secret_initialized) {
@@ -470,6 +470,13 @@ static SSL_CTX* create_ssl_context(const char *cert_path, const char *key_path) 
 
     /* Set info callback for TLS state/alert debugging */
     SSL_CTX_set_info_callback(ctx, quic_ssl_info_cb);
+
+    /* Configure SSL context for QUIC using ngtcp2 crypto helper */
+    if (ngtcp2_crypto_quictls_configure_server_context(ctx) != 0) {
+        log_error("[QUIC] Failed to configure SSL context for QUIC");
+        SSL_CTX_free(ctx);
+        return NULL;
+    }
 
     return ctx;
 }
@@ -940,7 +947,7 @@ static void init_ngtcp2_callbacks(ngtcp2_callbacks *callbacks) {
     callbacks->stream_reset = recv_reset_stream_cb;
     callbacks->stream_stop_sending = recv_stop_sending_cb;
 
-    /* Crypto callbacks from ngtcp2_crypto_ossl (with debug wrappers) */
+    /* Crypto callbacks from ngtcp2_crypto_quictls (with debug wrappers) */
     callbacks->recv_client_initial = recv_client_initial_wrapper;
     callbacks->recv_crypto_data = recv_crypto_data_wrapper;
     callbacks->encrypt = ngtcp2_crypto_encrypt_cb;
@@ -1305,22 +1312,8 @@ static quic_connection_t* quic_connection_create(quic_server_t *server,
     conn->crypto_conn_ref.user_data = conn;
     SSL_set_app_data(conn->ssl, &conn->crypto_conn_ref);
 
-    /* Create QUIC/OpenSSL crypto context */
-    if (ngtcp2_crypto_ossl_ctx_new(&conn->crypto_ctx, conn->ssl) != 0) {
-        log_error("[QUIC] Failed to create ngtcp2 OpenSSL crypto context");
-        SSL_free(conn->ssl);
-        free(conn);
-        return NULL;
-    }
-
-    /* Configure SSL for QUIC using ngtcp2 crypto helper */
-    if (ngtcp2_crypto_ossl_configure_server_session(conn->ssl) != 0) {
-        log_error("[QUIC] Failed to configure server SSL session");
-        ngtcp2_crypto_ossl_ctx_del(conn->crypto_ctx);
-        SSL_free(conn->ssl);
-        free(conn);
-        return NULL;
-    }
+    /* Note: SSL_CTX is already configured with ngtcp2_crypto_quictls_configure_server_context()
+     * in create_ssl_context(). No per-session configuration needed for QuicTLS backend. */
 
     /* Initialize ngtcp2 callbacks */
     ngtcp2_callbacks callbacks;
@@ -1393,18 +1386,15 @@ static quic_connection_t* quic_connection_create(quic_server_t *server,
     if (rv != 0) {
         log_error("[QUIC] ngtcp2_conn_server_new failed: %s",
                 ngtcp2_strerror(rv));
-        ngtcp2_crypto_ossl_ctx_del(conn->crypto_ctx);
         SSL_free(conn->ssl);
         free(conn);
         return NULL;
     }
     log_info("[QUIC] ngtcp2 connection object ready (%p)", (void *)conn->conn);
 
-    /* For OpenSSL backend, native handle must be ngtcp2_crypto_ossl_ctx */
-    ngtcp2_conn_set_tls_native_handle(conn->conn, conn->crypto_ctx);
-    void *native = ngtcp2_conn_get_tls_native_handle(conn->conn);
-    log_info("[QUIC] TLS native handle set (ssl=%p, native=%p, crypto_ctx=%p)",
-           (void *)conn->ssl, native, (void *)conn->crypto_ctx);
+    /* For QuicTLS backend, SSL* is used directly as native handle */
+    ngtcp2_conn_set_tls_native_handle(conn->conn, conn->ssl);
+    log_info("[QUIC] TLS native handle set (ssl=%p)", (void *)conn->ssl);
 
     conn->last_activity = quic_timestamp();
     conn->migration_enabled = server->config.enable_migration;
@@ -1477,11 +1467,7 @@ static void quic_connection_destroy(quic_connection_t *conn) {
         ngtcp2_conn_del(conn->conn);
     }
 
-    /* Cleanup SSL */
-    if (conn->crypto_ctx) {
-        ngtcp2_crypto_ossl_ctx_del(conn->crypto_ctx);
-        conn->crypto_ctx = NULL;
-    }
+    /* Cleanup SSL - QuicTLS uses SSL* directly, no separate crypto_ctx */
     if (conn->ssl) {
         SSL_set_app_data(conn->ssl, NULL);
         SSL_free(conn->ssl);

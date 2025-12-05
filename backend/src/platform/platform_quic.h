@@ -15,7 +15,7 @@
 
 #include <ngtcp2/ngtcp2.h>
 #include <ngtcp2/ngtcp2_crypto.h>
-#include <ngtcp2/ngtcp2_crypto_ossl.h>
+#include <ngtcp2/ngtcp2_crypto_quictls.h>
 #include <nghttp3/nghttp3.h>
 #include <openssl/ssl.h>
 #include <openssl/err.h>
@@ -157,6 +157,7 @@ struct quic_stream_s {
     char path[2048];
     char authority[256];
     char content_type[128];
+    char origin[256];  /* Origin header for CORS */
 
     /* User data */
     void *user_data;
@@ -186,7 +187,7 @@ struct quic_connection_s {
     /* TLS context */
     SSL_CTX *ssl_ctx;
     SSL *ssl;
-    ngtcp2_crypto_ossl_ctx *crypto_ctx;
+    /* Note: QuicTLS backend uses SSL* directly as native handle, no crypto_ctx needed */
     ngtcp2_crypto_conn_ref crypto_conn_ref;
 
     /* Connection state */

@@ -12,10 +12,23 @@ const axiosClient = axios.create({
   }
 });
 
+// CSRF 토큰 읽기 (sessionStorage 우선, 쿠키 fallback)
+// Cross-origin 환경에서는 document.cookie로 API 응답 쿠키 접근 불가
+// auth.js에서 로그인 응답의 csrfToken을 sessionStorage에 저장함
+function getCsrfToken() {
+  // 1차: sessionStorage (cross-origin 환경, auth.js에서 저장됨)
+  const stored = sessionStorage.getItem('csrfToken');
+  if (stored) return stored;
+
+  // 2차: 쿠키 (same-origin 환경 fallback)
+  const match = document.cookie.match(/csrf_token=([^;]+)/);
+  return match ? match[1] : null;
+}
+
 // 요청 인터셉터 - CSRF 토큰 추가
 axiosClient.interceptors.request.use(
   (config) => {
-    const csrfToken = sessionStorage.getItem('csrfToken');
+    const csrfToken = getCsrfToken();
     if (csrfToken) {
       config.headers['X-CSRF-Token'] = csrfToken;
     }

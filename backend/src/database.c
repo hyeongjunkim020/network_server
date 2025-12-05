@@ -592,11 +592,13 @@ int db_get_video_info(int video_id, char *result, size_t max_size) {
 }
 
 /*
- * 비디오 삭제
+ * 비디오 삭제 (트랜잭션 + watch_history 정리)
+ * 반환값: 0=성공, -1=DB오류, -2=비디오없음, -3=트랜잭션실패
  */
 int db_delete_video(int video_id, char *file_path, size_t path_size, char *thumb_path, size_t thumb_size) {
     sqlite3_stmt *stmt;
     int ret = -1;
+    int video_found = 0;
 
     if (!g_db_pool) return -1;
 
@@ -607,13 +609,13 @@ int db_delete_video(int video_id, char *file_path, size_t path_size, char *thumb
         return -1;
     }
 
-    // 먼저 파일 경로 가져오기
+    // 1. 먼저 파일 경로 가져오기 (트랜잭션 전)
     const char *select_sql = "SELECT file_path, thumbnail_path FROM videos WHERE video_id = ?";
-
     if (sqlite3_prepare_v2(db, select_sql, -1, &stmt, NULL) == SQLITE_OK) {
         sqlite3_bind_int(stmt, 1, video_id);
 
         if (sqlite3_step(stmt) == SQLITE_ROW) {
+            video_found = 1;
             if (file_path) {
                 const char *path = (const char *)sqlite3_column_text(stmt, 0);
                 if (path) strncpy(file_path, path, path_size - 1);
@@ -626,14 +628,65 @@ int db_delete_video(int video_id, char *file_path, size_t path_size, char *thumb
         sqlite3_finalize(stmt);
     }
 
-    // 데이터베이스에서 삭제
+    // 비디오가 없으면 -2 반환
+    if (!video_found) {
+        log_error("비디오 ID %d 를 찾을 수 없음", video_id);
+        db_pool_release(g_db_pool, db);
+        return -2;
+    }
+
+    // 2. 트랜잭션 시작
+    if (db_pool_begin_transaction(db) != SQLITE_OK) {
+        log_error("트랜잭션 시작 실패");
+        db_pool_release(g_db_pool, db);
+        return -3;
+    }
+
+    // 3. watch_history 먼저 삭제 (외래키 의존 테이블)
+    const char *delete_history_sql = "DELETE FROM watch_history WHERE video_id = ?";
+    if (sqlite3_prepare_v2(db, delete_history_sql, -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_int(stmt, 1, video_id);
+        if (sqlite3_step(stmt) != SQLITE_DONE) {
+            log_error("watch_history 삭제 실패: %s", sqlite3_errmsg(db));
+            sqlite3_finalize(stmt);
+            db_pool_rollback_transaction(db);
+            db_pool_release(g_db_pool, db);
+            return -1;
+        }
+        int deleted_count = sqlite3_changes(db);
+        if (deleted_count > 0) {
+            log_info("watch_history에서 %d개 레코드 삭제 (video_id=%d)", deleted_count, video_id);
+        }
+        sqlite3_finalize(stmt);
+    } else {
+        log_error("watch_history 삭제 쿼리 준비 실패");
+        db_pool_rollback_transaction(db);
+        db_pool_release(g_db_pool, db);
+        return -1;
+    }
+
+    // 4. videos 테이블에서 삭제
     const char *delete_sql = "DELETE FROM videos WHERE video_id = ?";
     if (sqlite3_prepare_v2(db, delete_sql, -1, &stmt, NULL) == SQLITE_OK) {
         sqlite3_bind_int(stmt, 1, video_id);
         if (sqlite3_step(stmt) == SQLITE_DONE) {
             ret = 0;
+            log_info("비디오 DB에서 삭제됨: ID %d", video_id);
+        } else {
+            log_error("videos 삭제 실패: %s", sqlite3_errmsg(db));
         }
         sqlite3_finalize(stmt);
+    }
+
+    // 5. 트랜잭션 커밋 또는 롤백
+    if (ret == 0) {
+        if (db_pool_commit_transaction(db) != SQLITE_OK) {
+            log_error("트랜잭션 커밋 실패");
+            db_pool_rollback_transaction(db);
+            ret = -3;
+        }
+    } else {
+        db_pool_rollback_transaction(db);
     }
 
     // 연결 반환
@@ -1061,7 +1114,11 @@ int db_add_user(const char *username, const char *password, const char *email, i
 
     sqlite3_bind_text(stmt, 1, username, -1, SQLITE_STATIC);
     sqlite3_bind_text(stmt, 2, password_hash, -1, SQLITE_STATIC);
-    sqlite3_bind_text(stmt, 3, email, -1, SQLITE_STATIC);
+    if (email && strlen(email) > 0) {
+        sqlite3_bind_text(stmt, 3, email, -1, SQLITE_STATIC);
+    } else {
+        sqlite3_bind_null(stmt, 3);
+    }
     sqlite3_bind_int(stmt, 4, is_admin);
 
     if (sqlite3_step(stmt) == SQLITE_DONE) {

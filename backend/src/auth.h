@@ -51,7 +51,9 @@ int is_safe_command_arg(const char *arg);
 // CORS 및 보안 헤더
 void add_security_headers(char *response, size_t response_size);
 void add_security_headers_with_nonce(char *response, size_t response_size, const char *nonce);
-void add_cors_headers(char *response, size_t response_size);
+void add_cors_headers(char *response, size_t response_size, const char *request_origin);
+const char* extract_origin_header(const char *request);
+void set_current_request_origin(const char *request);  // 요청 시작 시 Origin 설정
 
 // CSP nonce 생성 (매 요청마다 고유한 nonce)
 #define CSP_NONCE_SIZE 24  // base64(16bytes) = 22-24자

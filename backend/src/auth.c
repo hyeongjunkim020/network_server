@@ -620,14 +620,113 @@ void add_security_headers_with_nonce(char *response, size_t response_size, const
 }
 
 /*
- * CORS 헤더 추가
- * Phase 9.1: 폴백 제거 - 서버 시작 시 CORS_ORIGIN 검증됨
+ * 스레드 로컬 Origin 저장소 (다중 스레드 환경에서 안전)
  */
-void add_cors_headers(char *response, size_t response_size) {
-    /* 서버 시작 시 이미 검증되었으므로 폴백 불필요 - 방어적 체크만 유지 */
+static __thread char tls_current_origin[256] = {0};
+
+/*
+ * 현재 요청의 Origin 설정 (요청 처리 시작 시 호출)
+ */
+void set_current_request_origin(const char *request) {
+    tls_current_origin[0] = '\0';
+    if (request) {
+        const char *origin = extract_origin_header(request);
+        if (origin && origin[0]) {
+            strncpy(tls_current_origin, origin, sizeof(tls_current_origin) - 1);
+            tls_current_origin[sizeof(tls_current_origin) - 1] = '\0';
+        }
+    }
+}
+
+/*
+ * 현재 요청의 Origin 반환 (내부용)
+ */
+static const char* get_current_request_origin(void) {
+    return tls_current_origin[0] ? tls_current_origin : NULL;
+}
+
+/*
+ * Origin 헤더 추출
+ * 요청에서 Origin 헤더 값을 추출하여 반환 (정적 버퍼 사용)
+ */
+const char* extract_origin_header(const char *request) {
+    static __thread char origin_buffer[256];
+    origin_buffer[0] = '\0';
+
+    if (!request) return origin_buffer;
+
+    const char *origin_start = strstr(request, "Origin:");
+    if (!origin_start) {
+        origin_start = strstr(request, "origin:");
+    }
+    if (!origin_start) return origin_buffer;
+
+    origin_start += 7;  // "Origin:" 건너뛰기
+    while (*origin_start == ' ') origin_start++;  // 공백 건너뛰기
+
+    const char *origin_end = strstr(origin_start, "\r\n");
+    if (!origin_end) {
+        origin_end = origin_start + strlen(origin_start);
+    }
+
+    size_t len = origin_end - origin_start;
+    if (len >= sizeof(origin_buffer)) len = sizeof(origin_buffer) - 1;
+
+    strncpy(origin_buffer, origin_start, len);
+    origin_buffer[len] = '\0';
+
+    return origin_buffer;
+}
+
+/*
+ * CORS 헤더 추가
+ * 다중 origin 지원: 요청의 Origin이 허용 목록에 있으면 해당 origin 사용
+ */
+void add_cors_headers(char *response, size_t response_size, const char *request_origin) {
     if (!g_config.cors_origin[0]) {
         log_fatal("CORS_ORIGIN not configured - this should not happen");
         return;
+    }
+
+    /* NULL이면 스레드 로컬 저장소에서 Origin 가져오기 */
+    if (!request_origin || !request_origin[0]) {
+        request_origin = get_current_request_origin();
+    }
+
+    const char *allowed_origin = NULL;
+    static __thread char first_origin[256];
+
+    // 요청 origin이 허용 목록에 있는지 확인
+    if (request_origin && request_origin[0]) {
+        char origins_copy[256];
+        strncpy(origins_copy, g_config.cors_origin, sizeof(origins_copy) - 1);
+        origins_copy[sizeof(origins_copy) - 1] = '\0';
+
+        char *saveptr;
+        char *token = strtok_r(origins_copy, ",", &saveptr);
+        while (token) {
+            // 공백 제거
+            while (*token == ' ') token++;
+            if (strcmp(token, request_origin) == 0) {
+                allowed_origin = request_origin;
+                break;
+            }
+            token = strtok_r(NULL, ",", &saveptr);
+        }
+    }
+
+    // 일치하는 origin이 없으면 첫 번째 origin 사용
+    if (!allowed_origin) {
+        char origins_copy[256];
+        strncpy(origins_copy, g_config.cors_origin, sizeof(origins_copy) - 1);
+        origins_copy[sizeof(origins_copy) - 1] = '\0';
+
+        char *comma = strchr(origins_copy, ',');
+        if (comma) *comma = '\0';
+
+        strncpy(first_origin, origins_copy, sizeof(first_origin) - 1);
+        first_origin[sizeof(first_origin) - 1] = '\0';
+        allowed_origin = first_origin;
     }
 
     char cors_headers[512];
@@ -636,8 +735,9 @@ void add_cors_headers(char *response, size_t response_size) {
         "Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\n"
         "Access-Control-Allow-Headers: Content-Type, Authorization, X-CSRF-Token\r\n"
         "Access-Control-Allow-Credentials: true\r\n"
-        "Access-Control-Max-Age: 86400\r\n",
-        g_config.cors_origin);  /* Phase 9.1: 폴백 없이 직접 사용 */
+        "Access-Control-Max-Age: 86400\r\n"
+        "Vary: Origin\r\n",
+        allowed_origin);
 
     strncat(response, cors_headers, response_size - strlen(response) - 1);
 }
@@ -913,7 +1013,13 @@ int load_env_config(void) {
             } else if (strcmp(key, "THUMBNAIL_DIR") == 0) {
                 strncpy(g_config.thumbnail_dir, value, sizeof(g_config.thumbnail_dir) - 1);
             } else if (strcmp(key, "CORS_ORIGIN") == 0) {
-                strncpy(g_config.cors_origin, value, sizeof(g_config.cors_origin) - 1);
+                /* 환경변수가 있으면 우선 사용 (docker-compose environment 지원) */
+                const char *env_cors = getenv("CORS_ORIGIN");
+                if (env_cors && env_cors[0]) {
+                    strncpy(g_config.cors_origin, env_cors, sizeof(g_config.cors_origin) - 1);
+                } else {
+                    strncpy(g_config.cors_origin, value, sizeof(g_config.cors_origin) - 1);
+                }
             } else if (strcmp(key, "CSP_POLICY") == 0) {
                 strncpy(g_config.csp_policy, value, sizeof(g_config.csp_policy) - 1);
             } else if (strcmp(key, "SESSION_TIMEOUT") == 0) {
@@ -932,9 +1038,19 @@ int load_env_config(void) {
             } else if (strcmp(key, "QUIC_PORT") == 0) {
                 g_config.quic_port = atoi(value);
             } else if (strcmp(key, "QUIC_CERT_PATH") == 0) {
-                strncpy(g_config.quic_cert_path, value, sizeof(g_config.quic_cert_path) - 1);
+                const char *env_cert = getenv("QUIC_CERT_PATH");
+                if (env_cert && env_cert[0]) {
+                    strncpy(g_config.quic_cert_path, env_cert, sizeof(g_config.quic_cert_path) - 1);
+                } else {
+                    strncpy(g_config.quic_cert_path, value, sizeof(g_config.quic_cert_path) - 1);
+                }
             } else if (strcmp(key, "QUIC_KEY_PATH") == 0) {
-                strncpy(g_config.quic_key_path, value, sizeof(g_config.quic_key_path) - 1);
+                const char *env_key = getenv("QUIC_KEY_PATH");
+                if (env_key && env_key[0]) {
+                    strncpy(g_config.quic_key_path, env_key, sizeof(g_config.quic_key_path) - 1);
+                } else {
+                    strncpy(g_config.quic_key_path, value, sizeof(g_config.quic_key_path) - 1);
+                }
             } else if (strcmp(key, "QUIC_ENABLE_0RTT") == 0) {
                 g_config.quic_enable_0rtt = (strcmp(value, "true") == 0 || strcmp(value, "1") == 0);
             } else if (strcmp(key, "QUIC_CONGESTION_CONTROL") == 0) {

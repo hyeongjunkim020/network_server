@@ -16,6 +16,7 @@ import {
   ExclamationTriangleIcon
 } from '@heroicons/react/24/outline';
 import adminAPI from '../../services/adminAPI';
+import { videoAPI } from '../../services/api';
 
 /**
  * 영상 관리 컴포넌트
@@ -101,8 +102,9 @@ const AdminVideos = () => {
 
   const handleConfirmDelete = async () => {
     try {
-      await adminAPI.deleteVideo(selectedVideo.video_id);
-      setSuccessMessage(`"${selectedVideo.title}" 영상이 DB에서 삭제되었습니다.`);
+      // 완전 삭제 (DB + 파일 + 썸네일)
+      await videoAPI.deleteVideo(selectedVideo.video_id);
+      setSuccessMessage(`"${selectedVideo.title}" 영상이 완전히 삭제되었습니다.`);
       setShowConfirmModal(false);
       fetchVideos();
     } catch (err) {
@@ -336,7 +338,7 @@ const AdminVideos = () => {
                           <button
                             onClick={() => handleDeleteVideo(video)}
                             className="p-1.5 text-gray-400 hover:text-red-400 hover:bg-gray-700 rounded transition-colors duration-200"
-                            title="DB에서 삭제"
+                            title="영상 삭제"
                           >
                             <TrashIcon className="w-4 h-4" />
                           </button>
@@ -362,9 +364,9 @@ const AdminVideos = () => {
               <div className="text-sm text-yellow-400">
                 <p className="font-semibold mb-1">중요 안내</p>
                 <ul className="list-disc list-inside space-y-1">
-                  <li>영상 삭제 시 DB에서만 제거되며, 실제 파일은 유지됩니다.</li>
-                  <li>폴더 스캔을 실행하면 삭제된 영상이 다시 등록될 수 있습니다.</li>
-                  <li>영상 파일을 완전히 제거하려면 서버의 videos 폴더에서 직접 삭제하세요.</li>
+                  <li>영상 삭제 시 DB, 비디오 파일, 썸네일이 모두 삭제됩니다.</li>
+                  <li>삭제된 영상은 복구할 수 없으니 신중하게 진행하세요.</li>
+                  <li>폴더 스캔은 videos 폴더의 파일을 DB에 등록합니다.</li>
                 </ul>
               </div>
             </div>
@@ -376,7 +378,7 @@ const AdminVideos = () => {
       {showConfirmModal && (
         <ConfirmModal
           title="영상 삭제"
-          message={`정말 "${selectedVideo?.title}" 영상을 DB에서 삭제하시겠습니까?\n파일은 유지되며 폴더 스캔 시 다시 등록될 수 있습니다.`}
+          message={`정말 "${selectedVideo?.title}" 영상을 삭제하시겠습니까?\n\nDB, 비디오 파일, 썸네일이 모두 삭제되며 복구할 수 없습니다.`}
           confirmText="삭제"
           danger={true}
           onConfirm={handleConfirmDelete}

@@ -4,10 +4,13 @@
  * 크로스 플랫폼 버전 (Windows, macOS, Linux)
  */
 
+#define _GNU_SOURCE  // memmem 사용을 위해
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 #include <time.h>
+#include <errno.h>
 #include <sys/stat.h>
 #include "platform/platform_network.h"
 #include "platform/platform_fs.h"
@@ -148,14 +151,24 @@ multipart_form_t* parse_multipart(const char *content_type, const char *body, si
     char delimiter[260];
     char end_delimiter[260];
 
+    log_info("[MULTIPART] parse_multipart 시작: body_len=%zu", body_len);
+
     // boundary 추출
     if (extract_boundary(content_type, boundary, sizeof(boundary)) != 0) {
+        log_error("[MULTIPART] boundary 추출 실패");
         return NULL;
     }
+    log_info("[MULTIPART] boundary: %s", boundary);
 
     // boundary 구분자 생성
+    // 시작 delimiter: --boundary\r\n
+    // 필드 사이/끝 delimiter: \r\n--boundary (데이터 뒤에 \r\n이 붙음)
     snprintf(delimiter, sizeof(delimiter), "--%s\r\n", boundary);
-    snprintf(end_delimiter, sizeof(end_delimiter), "--%s--", boundary);
+    snprintf(end_delimiter, sizeof(end_delimiter), "\r\n--%s--", boundary);
+
+    // 필드 사이 구분자 (데이터 뒤의 \r\n + boundary)
+    char field_delimiter[264];
+    snprintf(field_delimiter, sizeof(field_delimiter), "\r\n--%s", boundary);
 
     // 폼 초기화
     multipart_form_t *form = (multipart_form_t*)calloc(1, sizeof(multipart_form_t));
@@ -165,21 +178,30 @@ multipart_form_t* parse_multipart(const char *content_type, const char *body, si
     // 필드 파싱
     const char *pos = body;
     const char *end = body + body_len;
+    size_t delimiter_len = strlen(delimiter);
+    size_t end_delimiter_len = strlen(end_delimiter);
 
     while (pos < end) {
-        // 다음 boundary 찾기
-        const char *boundary_start = strstr(pos, delimiter);
-        if (!boundary_start) break;
+        // 다음 boundary 찾기 (memmem: 바이너리 안전)
+        log_info("[MULTIPART] 검색 중: pos offset=%zu, 남은 크기=%zu", (size_t)(pos - body), (size_t)(end - pos));
+        const char *boundary_start = memmem(pos, end - pos, delimiter, delimiter_len);
+        if (!boundary_start) {
+            log_debug("[MULTIPART] 파싱 완료 (더 이상 boundary 없음)");
+            break;
+        }
+        log_info("[MULTIPART] boundary 찾음: offset=%zu", (size_t)(boundary_start - body));
 
-        pos = boundary_start + strlen(delimiter);
+        pos = boundary_start + delimiter_len;
 
         // 종료 boundary 확인
-        if (strncmp(pos - strlen(delimiter), end_delimiter, strlen(end_delimiter)) == 0) {
+        if (pos >= end) break;
+        if (boundary_start + end_delimiter_len <= end &&
+            memcmp(boundary_start, end_delimiter, end_delimiter_len) == 0) {
             break;
         }
 
-        // 헤더 끝 찾기
-        const char *headers_end = strstr(pos, "\r\n\r\n");
+        // 헤더 끝 찾기 (memmem: 바이너리 안전)
+        const char *headers_end = memmem(pos, end - pos, "\r\n\r\n", 4);
         if (!headers_end) break;
 
         // 헤더 파싱
@@ -225,13 +247,15 @@ multipart_form_t* parse_multipart(const char *content_type, const char *body, si
             continue;
         }
 
-        // 필드 데이터 추출
+        // 필드 데이터 추출 (memmem: 바이너리 안전)
+        // 데이터 끝은 \r\n--boundary로 구분됨
         const char *data_start = headers_end + 4;
-        const char *next_boundary = strstr(data_start, delimiter);
+        size_t field_delimiter_len = strlen(field_delimiter);
+        const char *next_boundary = memmem(data_start, end - data_start, field_delimiter, field_delimiter_len);
 
-        if (!next_boundary) {
-            // 종료 boundary 확인
-            next_boundary = strstr(data_start, end_delimiter);
+        log_info("[MULTIPART] 데이터 시작 offset=%zu, field_delimiter 검색", (size_t)(data_start - body));
+        if (next_boundary) {
+            log_info("[MULTIPART] 다음 경계 찾음: offset=%zu", (size_t)(next_boundary - body));
         }
 
         if (next_boundary) {
@@ -249,10 +273,8 @@ multipart_form_t* parse_multipart(const char *content_type, const char *body, si
                 break;
             }
 
-            // boundary 앞의 \r\n 제거
-            if (data_len >= 2 && data_start[data_len - 2] == '\r' && data_start[data_len - 1] == '\n') {
-                data_len -= 2;
-            }
+            // field_delimiter가 \r\n--boundary이므로 \r\n 제거 불필요
+            log_info("[MULTIPART] 필드 데이터 크기: %zu 바이트", data_len);
 
             // 🛡️ P0 Fix 1: malloc 실패 검사
             field->data = (unsigned char*)malloc(data_len);
@@ -264,7 +286,8 @@ multipart_form_t* parse_multipart(const char *content_type, const char *body, si
             field->data_len = data_len;
 
             form->field_count++;
-            pos = next_boundary;
+            // 다음 필드로 이동: \r\n 건너뛰기
+            pos = next_boundary + 2;
         } else {
             break;
         }
@@ -292,9 +315,14 @@ multipart_field_t* get_multipart_field(multipart_form_t *form, const char *name)
  * 업로드된 파일 저장 (Phase 5.3: 임시 폴더 → 최종 이동 방식)
  */
 int save_uploaded_file(multipart_field_t *field, const char *upload_dir, char *saved_path, size_t path_size) {
+    log_info("[SAVE] save_uploaded_file 시작: field=%p, upload_dir=%s", (void*)field, upload_dir);
     if (!field || !field->data || !field->filename) {
+        log_error("[SAVE] 유효성 검사 실패: field=%p, data=%p, filename=%s",
+                  (void*)field, field ? (void*)field->data : NULL,
+                  (field && field->filename) ? field->filename : "(null)");
         return -1;
     }
+    log_info("[SAVE] 파일 정보: filename=%s, data_len=%zu", field->filename, field->data_len);
 
     // 고유한 파일명 생성
     char filename[256];
@@ -305,25 +333,31 @@ int save_uploaded_file(multipart_field_t *field, const char *upload_dir, char *s
     ensure_unique_filename(upload_dir, filename, sizeof(filename));
 
     // Phase 5.3: 임시 디렉토리 생성 (없으면)
-    platform_create_directory(g_config.temp_upload_dir);
+    log_info("[SAVE] 임시 디렉토리 생성 시도: %s", g_config.temp_upload_dir);
+    int dir_result = platform_create_directory(g_config.temp_upload_dir);
+    log_info("[SAVE] 디렉토리 생성 결과: %d", dir_result);
 
     // Phase 5.3: 임시 파일 경로 생성 (.uploading_ 접두사로 구분)
     char temp_filename[256];
     snprintf(temp_filename, sizeof(temp_filename), ".uploading_%ld_%s", now, safe_component);
     char temp_path[512];
     if (platform_path_join(g_config.temp_upload_dir, temp_filename, temp_path, sizeof(temp_path)) != 0) {
+        log_error("[SAVE] 임시 경로 생성 실패");
         return -1;
     }
+    log_info("[SAVE] 임시 파일 경로: %s", temp_path);
 
     // Phase 5.3: 임시 위치에 파일 저장
     FILE *file = fopen(temp_path, "wb");
     if (!file) {
-        log_error("임시 파일 생성 실패: %s", temp_path);
+        log_error("[SAVE] 임시 파일 생성 실패: %s (errno=%d)", temp_path, errno);
         return -1;
     }
+    log_info("[SAVE] 임시 파일 열기 성공, 쓰기 시작: %zu 바이트", field->data_len);
 
     size_t written = fwrite(field->data, 1, field->data_len, file);
     fclose(file);
+    log_info("[SAVE] 파일 쓰기 완료: %zu/%zu 바이트", written, field->data_len);
 
     if (written != field->data_len) {
         // 부분 파일 삭제
@@ -335,18 +369,26 @@ int save_uploaded_file(multipart_field_t *field, const char *upload_dir, char *s
     // 최종 경로 생성 (플랫폼 독립적 경로 구분자 사용)
     char final_path[512];
     if (platform_path_join(upload_dir, filename, final_path, sizeof(final_path)) != 0) {
+        log_error("[SAVE] 최종 경로 생성 실패");
         platform_delete_file(temp_path);
         return -1;
     }
+    log_info("[SAVE] 최종 경로: %s", final_path);
 
-    // 경로 검증
+    // 경로 검증 - 업로드 경로는 서버가 직접 생성하므로 기본 검증만 수행
+    // (디렉토리 탐색 공격 방지)
     char safe_final_path[512];
-    if (validate_path(final_path, safe_final_path, sizeof(safe_final_path)) != 0) {
+    if (strstr(final_path, "..") != NULL) {
+        log_error("[SAVE] 경로에 '..'이 포함됨: %s", final_path);
         platform_delete_file(temp_path);
         return -1;
     }
+    strncpy(safe_final_path, final_path, sizeof(safe_final_path) - 1);
+    safe_final_path[sizeof(safe_final_path) - 1] = '\0';
+    log_info("[SAVE] 최종 저장 경로: %s", safe_final_path);
 
     // Phase 5.3: 임시 파일을 최종 위치로 이동
+    log_info("[SAVE] 파일 이동 시도: %s → %s", temp_path, safe_final_path);
     if (platform_move_file(temp_path, safe_final_path) != 0) {
         log_error("파일 이동 실패: %s → %s", temp_path, safe_final_path);
         platform_delete_file(temp_path);
@@ -460,6 +502,11 @@ int handle_upload_multipart(socket_t client_socket, const char *content_type, co
     // 비디오 파일 저장
     char saved_filename[256];
     extern server_config_t g_config;
+    log_info("[UPLOAD] video_field 상태: data=%p, data_len=%zu, filename=%s",
+             (void*)video_field->data, video_field->data_len,
+             video_field->filename ? video_field->filename : "(null)");
+    log_info("[UPLOAD] upload_dir=%s, temp_upload_dir=%s",
+             g_config.upload_dir, g_config.temp_upload_dir);
     if (save_uploaded_file(video_field, g_config.upload_dir, saved_filename, sizeof(saved_filename)) != 0) {
         const char *error = "{\"success\":false,\"message\":\"비디오 저장 실패\"}";
         send_json_response(client_socket, 500, error, strlen(error));

@@ -42,7 +42,12 @@ class AdminAPI {
    */
   async addUser(userData) {
     try {
-      const response = await axiosClient.post('/api/admin/users', userData);
+      // 백엔드는 is_admin을 문자열로 파싱하므로 변환 필요
+      const payload = {
+        ...userData,
+        is_admin: userData.is_admin ? 'true' : 'false'
+      };
+      const response = await axiosClient.post('/api/admin/users', payload);
       return response.data;
     } catch (error) {
       this.handle403(error);
@@ -138,8 +143,9 @@ class AdminAPI {
       formData.append('video', file);
 
       const response = await axiosClient.post('/api/upload', formData, {
+        timeout: 0, // 대용량 파일 업로드를 위해 타임아웃 비활성화
         headers: {
-          'Content-Type': 'multipart/form-data'
+          'Content-Type': undefined  // FormData 사용 시 브라우저가 자동으로 multipart/form-data + boundary 설정
         },
         onUploadProgress: (progressEvent) => {
           if (onProgress) {

@@ -66,11 +66,27 @@ static int get_auth_header(const char *request, char *auth_header, size_t auth_s
 static int get_header_value(const char *request, const char *header_name, char *value, size_t value_size) {
     if (!request || !header_name || !value || value_size == 0) return -1;
 
+    // HTTP 헤더 섹션의 끝 찾기 (본문과 분리)
+    // 헤더는 \r\n\r\n 이전까지만 검색해야 함 (본문의 Content-Type과 혼동 방지)
+    const char *header_end = strstr(request, "\r\n\r\n");
+    size_t search_len = header_end ? (size_t)(header_end - request) : strlen(request);
+
     // 대소문자 구분 없이 검색
     char pattern[128];
     snprintf(pattern, sizeof(pattern), "%s:", header_name);
 
-    const char *header_line = strstr(request, pattern);
+    // 헤더 섹션 내에서만 검색
+    const char *header_line = NULL;
+    const char *search_ptr = request;
+    while (search_ptr < request + search_len) {
+        const char *found = strstr(search_ptr, pattern);
+        if (found && found < request + search_len) {
+            header_line = found;
+            break;
+        }
+        break;
+    }
+
     if (!header_line) {
         // 소문자로도 시도
         char lower_pattern[128];
@@ -81,7 +97,16 @@ static int get_header_value(const char *request, const char *header_name, char *
         }
         lower_pattern[len] = ':';
         lower_pattern[len + 1] = '\0';
-        header_line = strstr(request, lower_pattern);
+
+        search_ptr = request;
+        while (search_ptr < request + search_len) {
+            const char *found = strstr(search_ptr, lower_pattern);
+            if (found && found < request + search_len) {
+                header_line = found;
+                break;
+            }
+            break;
+        }
     }
     if (!header_line) return -1;
 
@@ -229,7 +254,7 @@ static void send_unauthorized(socket_t client_socket) {
         "Content-Length: %zu\r\n",
         strlen(response));
 
-    add_cors_headers(headers, sizeof(headers));
+    add_cors_headers(headers, sizeof(headers), NULL);
     add_security_headers(headers, sizeof(headers));
     strcat(headers, "\r\n");
 
@@ -329,7 +354,7 @@ int handle_login_secure(socket_t client_socket, const char *body, const char *fu
     add_jwt_cookie_header(headers, sizeof(headers), token, g_config.jwt_expiry_seconds);
     // CSRF 쿠키 추가 (JavaScript에서 읽을 수 있도록)
     add_csrf_cookie_header(headers, sizeof(headers), csrf_token, g_config.jwt_expiry_seconds);
-    add_cors_headers(headers, sizeof(headers));
+    add_cors_headers(headers, sizeof(headers), extract_origin_header(full_request));
     add_security_headers(headers, sizeof(headers));
     strcat(headers, "\r\n");
 
@@ -434,12 +459,14 @@ int handle_get_video_info_secure(socket_t client_socket, const char *body, const
 
 /*
  * 보호된 비디오 삭제 요청 처리 (관리자 전용)
+ * DB 삭제 후 파일 삭제 (파일 삭제 실패 시 경고 로깅)
  */
 int handle_delete_video_secure(socket_t client_socket, const char *body, const char *request) {
     session_t session;
     int video_id;
-    char file_path[512];
-    char thumb_path[512];
+    char file_path[512] = {0};
+    char thumb_path[512] = {0};
+    int file_delete_failed = 0;
 
     // 관리자 권한 필요 - 매크로 사용
     REQUIRE_ADMIN(client_socket, request, &session);
@@ -450,31 +477,57 @@ int handle_delete_video_secure(socket_t client_socket, const char *body, const c
     }
 
     // 데이터베이스에서 삭제하고 파일 경로 가져오기
-    if (db_delete_video(video_id, file_path, sizeof(file_path), thumb_path, sizeof(thumb_path)) != 0) {
-        return send_server_error_response(client_socket, "Failed to delete video");
+    int db_result = db_delete_video(video_id, file_path, sizeof(file_path), thumb_path, sizeof(thumb_path));
+    if (db_result != 0) {
+        if (db_result == -2) {
+            return send_not_found_response(client_socket, "비디오");
+        }
+        return send_server_error_response(client_socket, "Failed to delete video from database");
     }
 
     extern server_config_t g_config;
 
-    // 실제 파일 삭제 (경로 변환 포함)
+    // 실제 비디오 파일 삭제 (경로 변환 포함)
     if (file_path[0]) {
         char resolved_path[512];
         if (resolve_public_storage_path(file_path, "public/videos", g_config.upload_dir,
                                         resolved_path, sizeof(resolved_path)) == 0) {
-            platform_delete_file(resolved_path);
+            if (platform_delete_file(resolved_path) != 0) {
+                log_warn("비디오 파일 삭제 실패 (수동 정리 필요): %s", resolved_path);
+                file_delete_failed = 1;
+            } else {
+                log_info("비디오 파일 삭제 완료: %s", resolved_path);
+            }
+        } else {
+            log_warn("비디오 파일 경로 해석 실패: %s", file_path);
+            file_delete_failed = 1;
         }
     }
 
+    // 썸네일 파일 삭제
     if (thumb_path[0]) {
         char resolved_thumb[512];
         if (resolve_public_storage_path(thumb_path, "public/thumbnails", g_config.thumbnail_dir,
                                         resolved_thumb, sizeof(resolved_thumb)) == 0) {
-            platform_delete_file(resolved_thumb);
+            if (platform_delete_file(resolved_thumb) != 0) {
+                log_warn("썸네일 파일 삭제 실패 (수동 정리 필요): %s", resolved_thumb);
+                file_delete_failed = 1;
+            } else {
+                log_info("썸네일 파일 삭제 완료: %s", resolved_thumb);
+            }
+        } else {
+            log_warn("썸네일 파일 경로 해석 실패: %s", thumb_path);
         }
     }
 
-    const char *success = "{\"success\":true,\"message\":\"Video deleted successfully\"}";
-    send_json_response(client_socket, 200, success, strlen(success));
+    // 응답 (파일 삭제 실패 시 경고 포함)
+    if (file_delete_failed) {
+        const char *warning = "{\"success\":true,\"message\":\"Video deleted from database. Some files may require manual cleanup.\",\"warning\":\"file_cleanup_needed\"}";
+        send_json_response(client_socket, 200, warning, strlen(warning));
+    } else {
+        const char *success = "{\"success\":true,\"message\":\"Video deleted successfully\"}";
+        send_json_response(client_socket, 200, success, strlen(success));
+    }
 
     return 0;
 }
@@ -567,13 +620,13 @@ int handle_get_watch_history_secure(socket_t client_socket, const char *request)
 /*
  * CORS preflight를 위한 OPTIONS 요청 처리
  */
-int handle_options_request(socket_t client_socket) {
+int handle_options_request(socket_t client_socket, const char *full_request) {
     char headers[1024];
 
     snprintf(headers, sizeof(headers),
         "HTTP/1.1 204 No Content\r\n");
 
-    add_cors_headers(headers, sizeof(headers));
+    add_cors_headers(headers, sizeof(headers), extract_origin_header(full_request));
     strcat(headers, "\r\n");
 
     platform_socket_send(client_socket, headers, (int)strlen(headers), 0);
@@ -603,7 +656,7 @@ int send_json_response(socket_t client_socket, int status_code, const char *json
         "Content-Length: %zu\r\n",
         status_code, status_text, json_len);
 
-    add_cors_headers(headers, sizeof(headers));
+    add_cors_headers(headers, sizeof(headers), NULL);
     add_security_headers(headers, sizeof(headers));
 #ifdef ENABLE_QUIC
     // Alt-Svc 헤더 추가 (QUIC/HTTP3 지원 광고)
@@ -635,7 +688,7 @@ int handle_api_request_secure(socket_t client_socket, const char *path, const ch
 
     // CORS preflight를 위한 OPTIONS 처리
     if (strcmp(method, "OPTIONS") == 0) {
-        return handle_options_request(client_socket);
+        return handle_options_request(client_socket, full_request);
     }
 
     // 공개 엔드포인트 (인증 불필요)
@@ -725,7 +778,18 @@ int handle_api_request_secure(socket_t client_socket, const char *path, const ch
 
     // 업로드 엔드포인트 (관리자 전용)
     if (strcmp(path, "/api/upload") == 0 && strcmp(method, "POST") == 0) {
-        size_t content_length = body ? strlen(body) : 0;
+        // Content-Length 헤더에서 실제 길이 파싱 (바이너리 데이터는 strlen 사용 불가)
+        char cl_value[32];
+        size_t content_length = 0;
+        if (get_header_value(full_request, "Content-Length", cl_value, sizeof(cl_value)) == 0) {
+            content_length = (size_t)strtoul(cl_value, NULL, 10);
+        }
+        // body 포인터 위치 계산 (헤더 끝 이후)
+        const char *body_start = strstr(full_request, "\r\n\r\n");
+        if (body_start) {
+            body_start += 4;  // "\r\n\r\n" 건너뛰기
+            return handle_upload_secure(client_socket, body_start, content_length, full_request);
+        }
         return handle_upload_secure(client_socket, body, content_length, full_request);
     }
 
@@ -1068,33 +1132,39 @@ int handle_upload_secure(socket_t client_socket, const char *body,
     session_t session;
     REQUIRE_ADMIN(client_socket, full_request, &session);
 
-    // Content-Type 헤더 확인
-    const char *content_type = strstr(full_request, "Content-Type:");
-    if (!content_type) {
+    // Content-Type 헤더 확인 (대소문자 구분 없이 - HTTP/2, Cloudflare 프록시 호환)
+    char content_type_str[512];
+    if (get_header_value(full_request, "Content-Type", content_type_str, sizeof(content_type_str)) != 0) {
+        log_error("[UPLOAD DEBUG] Content-Type header not found in request");
         const char *error = "{\"success\":false,\"message\":\"Content-Type header missing\"}";
         send_json_response(client_socket, 400, error, strlen(error));
         return -1;
     }
 
-    // multipart/form-data 확인
-    if (!strstr(content_type, "multipart/form-data")) {
+    // 디버그: 실제 수신된 Content-Type 값 로깅
+    log_info("[UPLOAD DEBUG] Received Content-Type: '%s'", content_type_str);
+
+    // multipart/form-data 확인 (대소문자 구분 없이 - RFC 2045: MIME 타입은 case-insensitive)
+    // content_type_str을 소문자로 변환하여 비교
+    char content_type_lower[512];
+    size_t ct_len = strlen(content_type_str);
+    if (ct_len >= sizeof(content_type_lower)) ct_len = sizeof(content_type_lower) - 1;
+    for (size_t i = 0; i < ct_len; i++) {
+        content_type_lower[i] = (char)tolower((unsigned char)content_type_str[i]);
+    }
+    content_type_lower[ct_len] = '\0';
+
+    // 디버그: 소문자 변환 결과 로깅
+    log_info("[UPLOAD DEBUG] Lowercase Content-Type: '%s'", content_type_lower);
+
+    if (!strstr(content_type_lower, "multipart/form-data")) {
+        log_error("[UPLOAD DEBUG] multipart/form-data not found in Content-Type");
         const char *error = "{\"success\":false,\"message\":\"Expected multipart/form-data\"}";
         send_json_response(client_socket, 400, error, strlen(error));
         return -1;
     }
 
-    // Content-Type 헤더 전체 추출 (boundary 포함)
-    const char *ct_end = strstr(content_type, "\r\n");
-    char content_type_str[256];
-    if (ct_end) {
-        size_t ct_len = ct_end - content_type - 14; // "Content-Type: " 건너뛰기
-        if (ct_len >= sizeof(content_type_str)) ct_len = sizeof(content_type_str) - 1;
-        strncpy(content_type_str, content_type + 14, ct_len);
-        content_type_str[ct_len] = '\0';
-    } else {
-        strncpy(content_type_str, content_type + 14, sizeof(content_type_str) - 1);
-        content_type_str[sizeof(content_type_str) - 1] = '\0';
-    }
+    log_info("[UPLOAD DEBUG] Content-Type validation passed");
 
     // multipart.c의 handle_upload_multipart 호출
     extern int handle_upload_multipart(socket_t, const char*, const char*, size_t, const char*);
@@ -1123,7 +1193,7 @@ int handle_logout_secure(socket_t client_socket, const char *request) {
 
     // 쿠키 클리어 헤더 추가
     add_clear_cookies_header(headers, sizeof(headers));
-    add_cors_headers(headers, sizeof(headers));
+    add_cors_headers(headers, sizeof(headers), extract_origin_header(request));
     add_security_headers(headers, sizeof(headers));
 
     const char *response_body = "{\"success\":true,\"message\":\"Logged out successfully\"}";

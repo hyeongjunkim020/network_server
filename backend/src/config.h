@@ -65,7 +65,7 @@
 #define QUIC_MAX_RECV_BUFFER_SIZE (16 * 1024 * 1024)  // 16MB max receive buffer
 #define QUIC_MAX_SEND_BUFFER_SIZE (16 * 1024 * 1024)  // 16MB max send buffer
 #define QUIC_IDLE_CONNECTION_TIMEOUT_SEC 30           // 30 seconds idle timeout
-#define QUIC_MAX_REQUEST_BODY_SIZE (10 * 1024 * 1024) // 10MB max request body
+#define QUIC_MAX_REQUEST_BODY_SIZE (2ULL * 1024 * 1024 * 1024) // 2GB max request body
 
 // HTTP/3 Buffer Sizes (for heap allocation)
 #define HTTP3_VIDEO_LIST_BUFFER 65536

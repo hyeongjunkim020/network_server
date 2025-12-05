@@ -1,6 +1,6 @@
 /*
  * QUIC Crypto Implementation
- * TLS 1.3 integration using ngtcp2_crypto_ossl wrapper
+ * TLS 1.3 integration using ngtcp2_crypto_quictls wrapper
  */
 
 #ifdef ENABLE_QUIC
@@ -79,13 +79,8 @@ int quic_crypto_init(quic_connection_t *conn) {
     /* Set SSL to accept mode (server) */
     SSL_set_accept_state(conn->ssl);
 
-    /* Configure SSL session for QUIC using ngtcp2 crypto wrapper */
-    if (ngtcp2_crypto_ossl_configure_server_session(conn->ssl) != 0) {
-        log_error("[QUIC] Failed to configure server SSL session");
-        SSL_free(conn->ssl);
-        conn->ssl = NULL;
-        return -1;
-    }
+    /* Note: SSL_CTX is already configured with ngtcp2_crypto_quictls_configure_server_context()
+     * in create_ssl_context(). No per-session configuration needed for QuicTLS backend. */
 
     /* Enable early data (0-RTT) if configured */
     if (conn->server && conn->server->config.enable_0rtt) {

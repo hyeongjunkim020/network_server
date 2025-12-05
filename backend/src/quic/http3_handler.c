@@ -96,6 +96,51 @@ static char* http3_replace_all_placeholder(const char *source, const char *place
     return result;
 }
 
+/*
+ * CORS origin 매칭 헬퍼 함수
+ * 요청의 Origin 헤더가 허용 목록에 있으면 해당 origin 반환
+ * 없으면 첫 번째 origin 반환 (폴백)
+ */
+static const char* get_matched_cors_origin(const char *request_origin) {
+    static char matched_origin[256];
+    static char first_origin[256];
+
+    /* 첫 번째 origin 추출 (폴백용) */
+    strncpy(first_origin, g_config.cors_origin, sizeof(first_origin) - 1);
+    first_origin[sizeof(first_origin) - 1] = '\0';
+    char *comma = strchr(first_origin, ',');
+    if (comma) *comma = '\0';
+
+    /* 요청 origin이 없으면 첫 번째 origin 반환 */
+    if (!request_origin || !request_origin[0]) {
+        return first_origin;
+    }
+
+    /* 요청 origin이 허용 목록에 있는지 확인 */
+    char origins_copy[256];
+    strncpy(origins_copy, g_config.cors_origin, sizeof(origins_copy) - 1);
+    origins_copy[sizeof(origins_copy) - 1] = '\0';
+
+    char *saveptr;
+    char *token = strtok_r(origins_copy, ",", &saveptr);
+    while (token) {
+        /* 앞뒤 공백 제거 */
+        while (*token == ' ') token++;
+        char *end = token + strlen(token) - 1;
+        while (end > token && *end == ' ') *end-- = '\0';
+
+        if (strcmp(token, request_origin) == 0) {
+            strncpy(matched_origin, request_origin, sizeof(matched_origin) - 1);
+            matched_origin[sizeof(matched_origin) - 1] = '\0';
+            return matched_origin;
+        }
+        token = strtok_r(NULL, ",", &saveptr);
+    }
+
+    /* 매칭되지 않으면 첫 번째 origin 반환 */
+    return first_origin;
+}
+
 /* nghttp3 callback: Receive header
  * 주의: HTTP request 헤더 콜백 - bidi 스트림에서만 호출되어야 함 */
 int http3_on_recv_header(nghttp3_conn *h3conn, int64_t stream_id,
@@ -153,6 +198,12 @@ int http3_on_recv_header(nghttp3_conn *h3conn, int64_t stream_id,
                      value_vec.len : sizeof(stream->content_type) - 1;
         memcpy(stream->content_type, value_vec.base, len);
         stream->content_type[len] = '\0';
+    } else if (name_vec.len == 6 && memcmp(name_vec.base, "origin", 6) == 0) {
+        /* Store Origin header for CORS */
+        size_t len = value_vec.len < sizeof(stream->origin) - 1 ?
+                     value_vec.len : sizeof(stream->origin) - 1;
+        memcpy(stream->origin, value_vec.base, len);
+        stream->origin[len] = '\0';
     } else if (name_vec.len == 5 && memcmp(name_vec.base, "range", 5) == 0) {
         /* Store Range header for later processing */
         size_t len = value_vec.len < sizeof(stream->range_header) - 1 ?
@@ -280,7 +331,8 @@ void http3_handle_request(quic_connection_t *conn,
 
     /* Handle OPTIONS (CORS preflight) */
     if (strcmp(method, "OPTIONS") == 0) {
-        const char *origin = g_config.cors_origin;  /* Phase 9.1: 폴백 제거 */
+        /* 다중 origin 지원: 요청 Origin 매칭 */
+        const char *origin = get_matched_cors_origin(stream->origin);
         const char *headers[][2] = {
             {"access-control-allow-origin", origin},
             {"vary", "Origin"},
@@ -681,8 +733,8 @@ int http3_serve_file(quic_stream_t *stream, const char *path) {
     snprintf(stream->content_length_str, sizeof(stream->content_length_str),
              "%lld", (long long)content_length);
 
-    /* CORS origin from config */
-    const char *origin = g_config.cors_origin;  /* Phase 9.1: 폴백 제거 */
+    /* 다중 origin 지원: 요청 Origin 매칭 */
+    const char *origin = get_matched_cors_origin(stream->origin);
 
     /* Build headers array - different for 200 vs 206 */
     if (has_range) {
@@ -822,8 +874,8 @@ int http3_send_file_range(quic_stream_t *stream, const char *path,
     snprintf(stream->content_length_str, sizeof(stream->content_length_str),
              "%lld", (long long)content_length);
 
-    /* CORS origin from config */
-    const char *origin = g_config.cors_origin;  /* Phase 9.1: 폴백 제거 */
+    /* 다중 origin 지원: 요청 Origin 매칭 */
+    const char *origin = get_matched_cors_origin(stream->origin);
 
     /* Send 206 Partial Content headers */
     const char *headers[][2] = {
@@ -932,8 +984,8 @@ int http3_send_file(quic_stream_t *stream, const char *path,
     snprintf(content_length_str, sizeof(content_length_str), "%lld",
              (long long)length);
 
-    /* CORS origin from config */
-    const char *origin = g_config.cors_origin;  /* Phase 9.1: 폴백 제거 */
+    /* 다중 origin 지원: 요청 Origin 매칭 */
+    const char *origin = get_matched_cors_origin(stream->origin);
 
     const char *headers[][2] = {
         {"content-type", content_type},
@@ -1035,8 +1087,8 @@ static int http3_serve_html_with_nonce(quic_stream_t *stream,
              "media-src 'self' blob:; connect-src 'self' ws: wss:",
              nonce, nonce);
 
-    /* 8. CORS origin */
-    const char *origin = g_config.cors_origin;  /* Phase 9.1: 폴백 제거 */
+    /* 8. 다중 origin 지원: 요청 Origin 매칭 */
+    const char *origin = get_matched_cors_origin(stream->origin);
 
     /* 9. HTTP/3 헤더 배열 (보안 헤더 포함) */
     const char *headers[][2] = {

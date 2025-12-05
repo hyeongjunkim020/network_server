@@ -36,7 +36,7 @@ static thread_pool_t *server_thread_pool = NULL;
 
 // HTTP 요청 읽기 제한 (Phase 4: 보안 강화)
 #define MAX_HEADER_SIZE 8192         // 8KB 최대 헤더 크기
-#define MAX_BODY_SIZE (10 * 1024 * 1024)  // 10MB 최대 바디 크기 (업로드 제외)
+#define MAX_BODY_SIZE (2ULL * 1024 * 1024 * 1024)  // 2GB 최대 바디 크기 (영상 업로드 지원)
 #define RECV_TIMEOUT_MS 30000        // 30초 수신 타임아웃
 
 /*
@@ -247,7 +247,7 @@ int send_index_html_with_csp_nonce(socket_t client_socket, const char *base_dir)
         "Cache-Control: no-cache\r\n",
         result_len);
 
-    add_cors_headers(headers, sizeof(headers));
+    add_cors_headers(headers, sizeof(headers), NULL);
     add_security_headers_with_nonce(headers, sizeof(headers), nonce);
 
 #ifdef ENABLE_QUIC
@@ -722,7 +722,7 @@ int send_http_response(socket_t client_socket, int status_code,
         status_code, status_text, content_type, content_length);
 
     // CORS와 보안 헤더 추가
-    add_cors_headers(headers, sizeof(headers));
+    add_cors_headers(headers, sizeof(headers), NULL);
     add_security_headers(headers, sizeof(headers));
 #ifdef ENABLE_QUIC
     add_alt_svc_header(headers, sizeof(headers));
@@ -860,7 +860,7 @@ int send_file_response_secure_with_range(socket_t client_socket, const char *bas
             "Accept-Ranges: bytes\r\n",
             content_type, content_length, range.start, range.end, file_size);
 
-        add_cors_headers(headers, sizeof(headers));
+        add_cors_headers(headers, sizeof(headers), NULL);
         add_security_headers(headers, sizeof(headers));
 #ifdef ENABLE_QUIC
         add_alt_svc_header(headers, sizeof(headers));
@@ -895,7 +895,7 @@ int send_file_response_secure_with_range(socket_t client_socket, const char *bas
             "Accept-Ranges: bytes\r\n",  // Range 지원 명시
             content_type, file_size);
 
-        add_cors_headers(headers, sizeof(headers));
+        add_cors_headers(headers, sizeof(headers), NULL);
         add_security_headers(headers, sizeof(headers));
 #ifdef ENABLE_QUIC
         add_alt_svc_header(headers, sizeof(headers));
@@ -965,6 +965,9 @@ PLATFORM_THREAD_RETURN PLATFORM_THREAD_CALL handle_client_secure(void *param) {
     // 요청을 안전하게 파싱
     if (parse_http_request_safe(buffer, method, sizeof(method),
                                 path, sizeof(path), query, sizeof(query)) == 0) {
+
+        // CORS: 현재 요청의 Origin 설정 (스레드 로컬 저장소)
+        set_current_request_origin(buffer);
 
         log_debug("[Thread %lu] %s %s", thread_id, method, path);
 

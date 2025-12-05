@@ -43,13 +43,30 @@ message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
 find_package(Threads REQUIRED)
 find_package(SQLite3 REQUIRED)
 
-# OpenSSL
-if(APPLE)
+# OpenSSL / QuicTLS
+# Note: QUICTLS_ROOT must be checked BEFORE find_package(OpenSSL) for Docker QUIC builds
+if(DEFINED QUICTLS_ROOT)
+    # Docker QUIC build: Use QuicTLS instead of system OpenSSL
+    message(STATUS "Using QuicTLS from: ${QUICTLS_ROOT}")
+    set(OPENSSL_ROOT_DIR ${QUICTLS_ROOT})
+    set(OPENSSL_INCLUDE_DIR ${QUICTLS_ROOT}/include)
+    # Check for lib64 (common on Linux) or lib
+    if(EXISTS "${QUICTLS_ROOT}/lib64")
+        set(OPENSSL_LIBRARIES
+            ${QUICTLS_ROOT}/lib64/libssl.so
+            ${QUICTLS_ROOT}/lib64/libcrypto.so)
+    else()
+        set(OPENSSL_LIBRARIES
+            ${QUICTLS_ROOT}/lib/libssl.so
+            ${QUICTLS_ROOT}/lib/libcrypto.so)
+    endif()
+elseif(APPLE)
     # macOS with Homebrew
     set(OPENSSL_ROOT_DIR /opt/homebrew/opt/openssl@3)
     set(OPENSSL_INCLUDE_DIR ${OPENSSL_ROOT_DIR}/include)
     set(OPENSSL_LIBRARIES ${OPENSSL_ROOT_DIR}/lib/libssl.dylib ${OPENSSL_ROOT_DIR}/lib/libcrypto.dylib)
 else()
+    # Linux/Windows: System OpenSSL
     find_package(OpenSSL REQUIRED)
 endif()
 
@@ -75,56 +92,89 @@ if(ENABLE_QUIC)
     message(STATUS "QUIC/HTTP3 support: ENABLED")
     add_definitions(-DENABLE_QUIC)
 
-    # ngtcp2 - QUIC library
-    if(APPLE)
-        # macOS with Homebrew (package name: libngtcp2)
-        find_path(NGTCP2_INCLUDE_DIR ngtcp2/ngtcp2.h
-            PATHS /opt/homebrew/opt/libngtcp2/include /opt/homebrew/include /usr/local/include)
+    # ngtcp2/nghttp3 custom paths (Docker build)
+    # Note: QUICTLS_ROOT is handled in the OpenSSL section above
+    if(DEFINED NGTCP2_ROOT)
+        message(STATUS "Using ngtcp2 from: ${NGTCP2_ROOT}")
+        set(NGTCP2_INCLUDE_DIR ${NGTCP2_ROOT}/include)
+        # Search both lib and lib64 directories
         find_library(NGTCP2_LIBRARY ngtcp2
-            PATHS /opt/homebrew/opt/libngtcp2/lib /opt/homebrew/lib /usr/local/lib)
-        find_library(NGTCP2_CRYPTO_OPENSSL_LIBRARY ngtcp2_crypto_ossl
-            PATHS /opt/homebrew/opt/libngtcp2/lib /opt/homebrew/lib /usr/local/lib)
-    elseif(WIN32)
-        # Windows - vcpkg
-        find_path(NGTCP2_INCLUDE_DIR ngtcp2/ngtcp2.h)
-        find_library(NGTCP2_LIBRARY ngtcp2)
-        find_library(NGTCP2_CRYPTO_OPENSSL_LIBRARY ngtcp2_crypto_ossl ngtcp2_crypto_openssl ngtcp2_crypto_quictls)
-    else()
-        # Linux
-        find_path(NGTCP2_INCLUDE_DIR ngtcp2/ngtcp2.h)
-        find_library(NGTCP2_LIBRARY ngtcp2)
-        find_library(NGTCP2_CRYPTO_OPENSSL_LIBRARY ngtcp2_crypto_ossl ngtcp2_crypto_openssl ngtcp2_crypto_quictls)
+                     PATHS ${NGTCP2_ROOT}/lib ${NGTCP2_ROOT}/lib64
+                     NO_DEFAULT_PATH)
+        find_library(NGTCP2_CRYPTO_QUICTLS_LIBRARY ngtcp2_crypto_quictls
+                     PATHS ${NGTCP2_ROOT}/lib ${NGTCP2_ROOT}/lib64
+                     NO_DEFAULT_PATH)
+        set(NGTCP2_CRYPTO_OPENSSL_LIBRARY ${NGTCP2_CRYPTO_QUICTLS_LIBRARY})
+        message(STATUS "  NGTCP2_LIBRARY: ${NGTCP2_LIBRARY}")
+        message(STATUS "  NGTCP2_CRYPTO: ${NGTCP2_CRYPTO_QUICTLS_LIBRARY}")
     endif()
 
-    # nghttp3 - HTTP/3 library
-    if(APPLE)
-        # macOS with Homebrew (package name: libnghttp3)
-        find_path(NGHTTP3_INCLUDE_DIR nghttp3/nghttp3.h
-            PATHS /opt/homebrew/opt/libnghttp3/include /opt/homebrew/include /usr/local/include)
+    if(DEFINED NGHTTP3_ROOT)
+        message(STATUS "Using nghttp3 from: ${NGHTTP3_ROOT}")
+        set(NGHTTP3_INCLUDE_DIR ${NGHTTP3_ROOT}/include)
+        # Search both lib and lib64 directories
         find_library(NGHTTP3_LIBRARY nghttp3
-            PATHS /opt/homebrew/opt/libnghttp3/lib /opt/homebrew/lib /usr/local/lib)
-    elseif(WIN32)
-        find_path(NGHTTP3_INCLUDE_DIR nghttp3/nghttp3.h)
-        find_library(NGHTTP3_LIBRARY nghttp3)
-    else()
-        find_path(NGHTTP3_INCLUDE_DIR nghttp3/nghttp3.h)
-        find_library(NGHTTP3_LIBRARY nghttp3)
+                     PATHS ${NGHTTP3_ROOT}/lib ${NGHTTP3_ROOT}/lib64
+                     NO_DEFAULT_PATH)
+        message(STATUS "  NGHTTP3_LIBRARY: ${NGHTTP3_LIBRARY}")
+    endif()
+
+    # Fallback: System paths for non-Docker builds
+    if(NOT DEFINED NGTCP2_ROOT)
+        # ngtcp2 - QUIC library
+        if(APPLE)
+            # macOS with Homebrew (package name: libngtcp2)
+            find_path(NGTCP2_INCLUDE_DIR ngtcp2/ngtcp2.h
+                PATHS /opt/homebrew/opt/libngtcp2/include /opt/homebrew/include /usr/local/include)
+            find_library(NGTCP2_LIBRARY ngtcp2
+                PATHS /opt/homebrew/opt/libngtcp2/lib /opt/homebrew/lib /usr/local/lib)
+            find_library(NGTCP2_CRYPTO_OPENSSL_LIBRARY ngtcp2_crypto_quictls ngtcp2_crypto_ossl
+                PATHS /opt/homebrew/opt/libngtcp2/lib /opt/homebrew/lib /usr/local/lib)
+        elseif(WIN32)
+            # Windows - vcpkg
+            find_path(NGTCP2_INCLUDE_DIR ngtcp2/ngtcp2.h)
+            find_library(NGTCP2_LIBRARY ngtcp2)
+            find_library(NGTCP2_CRYPTO_OPENSSL_LIBRARY ngtcp2_crypto_quictls ngtcp2_crypto_ossl ngtcp2_crypto_openssl)
+        else()
+            # Linux
+            find_path(NGTCP2_INCLUDE_DIR ngtcp2/ngtcp2.h)
+            find_library(NGTCP2_LIBRARY ngtcp2)
+            find_library(NGTCP2_CRYPTO_OPENSSL_LIBRARY ngtcp2_crypto_quictls ngtcp2_crypto_ossl ngtcp2_crypto_openssl)
+        endif()
+    endif()
+
+    if(NOT DEFINED NGHTTP3_ROOT)
+        # nghttp3 - HTTP/3 library
+        if(APPLE)
+            # macOS with Homebrew (package name: libnghttp3)
+            find_path(NGHTTP3_INCLUDE_DIR nghttp3/nghttp3.h
+                PATHS /opt/homebrew/opt/libnghttp3/include /opt/homebrew/include /usr/local/include)
+            find_library(NGHTTP3_LIBRARY nghttp3
+                PATHS /opt/homebrew/opt/libnghttp3/lib /opt/homebrew/lib /usr/local/lib)
+        elseif(WIN32)
+            find_path(NGHTTP3_INCLUDE_DIR nghttp3/nghttp3.h)
+            find_library(NGHTTP3_LIBRARY nghttp3)
+        else()
+            find_path(NGHTTP3_INCLUDE_DIR nghttp3/nghttp3.h)
+            find_library(NGHTTP3_LIBRARY nghttp3)
+        endif()
     endif()
 
     # Validate QUIC dependencies
     if(NOT NGTCP2_LIBRARY OR NOT NGTCP2_CRYPTO_OPENSSL_LIBRARY)
-        message(FATAL_ERROR "ngtcp2 not found. Install with: brew install ngtcp2 (macOS) or apt install libngtcp2-dev (Linux)")
+        message(FATAL_ERROR "ngtcp2 not found. Install with: brew install ngtcp2 (macOS) or use Docker build with QuicTLS")
     endif()
 
     if(NOT NGHTTP3_LIBRARY)
-        message(FATAL_ERROR "nghttp3 not found. Install with: brew install nghttp3 (macOS) or apt install libnghttp3-dev (Linux)")
+        message(FATAL_ERROR "nghttp3 not found. Install with: brew install nghttp3 (macOS) or use Docker build")
     endif()
 
     set(QUIC_INCLUDE_DIRS ${NGTCP2_INCLUDE_DIR} ${NGHTTP3_INCLUDE_DIR})
     set(QUIC_LIBRARIES ${NGTCP2_LIBRARY} ${NGTCP2_CRYPTO_OPENSSL_LIBRARY} ${NGHTTP3_LIBRARY})
 
+    message(STATUS "QUIC_INCLUDE_DIRS: ${QUIC_INCLUDE_DIRS}")
     message(STATUS "ngtcp2: ${NGTCP2_LIBRARY}")
-    message(STATUS "ngtcp2_crypto_openssl: ${NGTCP2_CRYPTO_OPENSSL_LIBRARY}")
+    message(STATUS "ngtcp2_crypto: ${NGTCP2_CRYPTO_OPENSSL_LIBRARY}")
     message(STATUS "nghttp3: ${NGHTTP3_LIBRARY}")
 else()
     message(STATUS "QUIC/HTTP3 support: DISABLED (use -DENABLE_QUIC=ON to enable)")

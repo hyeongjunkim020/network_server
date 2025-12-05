@@ -86,8 +86,9 @@ export const uploadAPI = {
     formData.append('video', file);
 
     return axiosClient.post('/api/upload', formData, {
+      timeout: 0, // 대용량 파일 업로드를 위해 타임아웃 비활성화
       headers: {
-        'Content-Type': 'multipart/form-data',
+        'Content-Type': undefined  // FormData 사용 시 브라우저가 자동으로 multipart/form-data + boundary 설정
       },
       onUploadProgress: (progressEvent) => {
         const percentCompleted = Math.round(

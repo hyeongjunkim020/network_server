@@ -15,8 +15,8 @@ services:
       - ./data:/data
       - ./public/videos:/public/videos
       - ./public/thumbnails:/public/thumbnails
-      - ./logs:/logs
       - ./certs/quic/local:/certs:ro    # 로컬용 인증서
+      - ./.env:/app/.env:ro             # 설정 파일
     env_file:
       - .env
     # environment 섹션 제거 - 모든 값이 .env에서 로드됨
