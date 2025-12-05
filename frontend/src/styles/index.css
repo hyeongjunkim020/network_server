@@ -63,6 +63,61 @@
     @apply bg-zinc-900 border-2 border-zinc-800 transition-all duration-300;
     @apply hover:border-[#ccff00] hover:shadow-[0_0_20px_rgba(204,255,0,0.3)] hover:scale-105;
   }
+
+  /* Protocol Toggle - Neon Brutalism Style */
+  .protocol-toggle-container {
+    @apply relative;
+  }
+
+  .protocol-toggle-btn {
+    @apply flex items-center gap-1;
+  }
+
+  .protocol-indicator {
+    @apply px-2 py-0.5 text-xs font-bold uppercase tracking-wider;
+    font-family: 'Daegu Bukseongro', monospace;
+  }
+
+  .protocol-indicator.quic {
+    @apply bg-[#ccff00] text-black;
+    box-shadow: 0 0 10px rgba(204, 255, 0, 0.5);
+  }
+
+  .protocol-indicator.tcp {
+    @apply bg-zinc-700 text-zinc-300;
+  }
+
+  .protocol-dropdown {
+    @apply absolute bottom-full right-0 mb-2 min-w-[180px];
+    @apply bg-zinc-900 border-2 border-zinc-700;
+    z-index: 50;
+  }
+
+  .protocol-option {
+    @apply w-full px-3 py-2 flex flex-col items-start gap-1;
+    @apply transition-all duration-200;
+    @apply hover:bg-zinc-800 hover:border-l-2 hover:border-l-[#ccff00];
+  }
+
+  .protocol-option.active {
+    @apply bg-zinc-800 border-l-2 border-l-[#ccff00];
+  }
+
+  .protocol-badge {
+    @apply px-2 py-0.5 text-xs font-bold uppercase;
+  }
+
+  .protocol-badge.quic {
+    @apply bg-[#ccff00] text-black;
+  }
+
+  .protocol-badge.tcp {
+    @apply bg-zinc-600 text-white;
+  }
+
+  .protocol-desc {
+    @apply text-xs text-zinc-400;
+  }
 }
 
 /* Custom Animations */

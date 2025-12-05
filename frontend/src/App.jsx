@@ -1,6 +1,8 @@
 // 메인 애플리케이션 컴포넌트
+import { useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { isAuthenticated } from './services/auth';
+import { warmupAltSvc, warmupQuicConnection } from './services/quicWarmup';
 import Login from './components/Login';
 import Register from './components/Register';
 import VideoList from './components/VideoList';
@@ -35,6 +37,19 @@ const LoginRedirect = ({ children }) => {
 };
 
 function App() {
+  // QUIC 워밍업: 앱 마운트 시 한 번 실행
+  useEffect(() => {
+    const initQuicWarmup = async () => {
+      // 1단계: HTTP/1.1 API로 Alt-Svc 헤더 캐싱
+      await warmupAltSvc();
+
+      // 2단계: QUIC /health 핑으로 연결 확립
+      await warmupQuicConnection();
+    };
+
+    initQuicWarmup();
+  }, []);
+
   return (
     <AppErrorBoundary>
       <Router>

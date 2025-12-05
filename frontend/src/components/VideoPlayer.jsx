@@ -133,11 +133,19 @@ const VideoPlayer = () => {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [useQuic, setUseQuic] = useState(!!CONFIG.QUIC_URL);
   const [quicRetryCount, setQuicRetryCount] = useState(0);
+  const [forceTcp, setForceTcp] = useState(false); // 순수 TCP 모드 강제
+  const [showProtocolToggle, setShowProtocolToggle] = useState(false); // 프로토콜 토글 UI 표시
   const MAX_QUIC_RETRIES = 2;
 
   // QUIC 우선 시도, 실패 시 TCP 폴백
   const getStreamUrl = () => {
     if (!video) return '';
+
+    // 순수 TCP 모드: 폴백 없이 TCP만 사용
+    if (forceTcp) {
+      return `${CONFIG.API_BASE_URL}/${video.file_path}`;
+    }
+
     if (useQuic && CONFIG.QUIC_URL) {
       // QUIC: /stream/:id 엔드포인트 사용
       return `${CONFIG.QUIC_URL}/stream/${id}`;
@@ -507,6 +515,13 @@ const VideoPlayer = () => {
 
   // QUIC 스트리밍 실패 시 재시도 후 TCP로 폴백
   const handleVideoError = (e) => {
+    // 순수 TCP 모드: 폴백 없이 에러 표시
+    if (forceTcp) {
+      console.error('[VideoPlayer] TCP 모드 비디오 로드 실패:', e);
+      setError('비디오를 재생할 수 없습니다. (TCP 모드)');
+      return;
+    }
+
     if (useQuic && CONFIG.QUIC_URL) {
       if (quicRetryCount < MAX_QUIC_RETRIES) {
         console.warn(`[VideoPlayer] QUIC 재시도 ${quicRetryCount + 1}/${MAX_QUIC_RETRIES}`);
@@ -680,6 +695,52 @@ const VideoPlayer = () => {
             </div>
 
             <div className="controls-right">
+              {/* 프로토콜 선택 토글 */}
+              {CONFIG.QUIC_URL && (
+                <div className="protocol-toggle-container">
+                  <button
+                    className="control-btn protocol-toggle-btn"
+                    onClick={() => setShowProtocolToggle((prev) => !prev)}
+                    aria-label="프로토콜 선택"
+                    title={`현재: ${forceTcp ? 'TCP' : useQuic ? 'QUIC' : 'TCP (폴백)'}`}
+                  >
+                    <span className={`protocol-indicator ${useQuic && !forceTcp ? 'quic' : 'tcp'}`}>
+                      {useQuic && !forceTcp ? 'H3' : 'TCP'}
+                    </span>
+                  </button>
+
+                  {showProtocolToggle && (
+                    <div className="protocol-dropdown">
+                      <button
+                        className={`protocol-option ${!forceTcp && useQuic ? 'active' : ''}`}
+                        onClick={() => {
+                          setForceTcp(false);
+                          setUseQuic(true);
+                          setShowProtocolToggle(false);
+                          setQuicRetryCount(0);
+                          videoRef.current?.load();
+                        }}
+                      >
+                        <span className="protocol-badge quic">QUIC/H3</span>
+                        <span className="protocol-desc">빠른 스트리밍 (권장)</span>
+                      </button>
+                      <button
+                        className={`protocol-option ${forceTcp ? 'active' : ''}`}
+                        onClick={() => {
+                          setForceTcp(true);
+                          setUseQuic(false);
+                          setShowProtocolToggle(false);
+                          videoRef.current?.load();
+                        }}
+                      >
+                        <span className="protocol-badge tcp">TCP</span>
+                        <span className="protocol-desc">호환성 모드</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <button className="control-btn" onClick={toggleFullscreen} aria-label="전체화면">
                 {isFullscreen ? <Icons.FullscreenExit /> : <Icons.Fullscreen />}
               </button>

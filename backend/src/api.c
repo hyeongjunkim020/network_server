@@ -716,9 +716,11 @@ int handle_api_request_secure(socket_t client_socket, const char *path, const ch
 
         // 3. 검증 (두 토큰이 모두 있고 일치해야 함)
         if (!verify_csrf_token(cookie_csrf, header_csrf)) {
-            log_warn("CSRF 토큰 검증 실패: cookie=[%s], header=[%s]",
-                     cookie_csrf[0] ? "있음" : "없음",
-                     header_csrf[0] ? "있음" : "없음");
+            log_warn("CSRF 토큰 검증 실패: cookie=[%.8s...], header=[%.8s...], cookie_len=%zu, header_len=%zu",
+                     cookie_csrf[0] ? cookie_csrf : "없음",
+                     header_csrf[0] ? header_csrf : "없음",
+                     strlen(cookie_csrf),
+                     strlen(header_csrf));
             const char *error = "{\"success\":false,\"message\":\"CSRF token validation failed\"}";
             send_json_response(client_socket, 403, error, strlen(error));
             return 0;

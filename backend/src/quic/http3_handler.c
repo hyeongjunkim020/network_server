@@ -371,6 +371,25 @@ void http3_handle_request(quic_connection_t *conn,
         return;
     }
 
+    /* Health check endpoint for QUIC connection warmup */
+    if (strcmp(path, "/health") == 0 || strcmp(path, "/api/health") == 0) {
+        const char *origin = get_matched_cors_origin(stream->origin);
+        const char *headers[][2] = {
+            {"access-control-allow-origin", origin},
+            {"vary", "Origin"},
+            {"access-control-allow-credentials", "true"},
+            {"cache-control", "no-cache"},
+            {"content-type", "application/json"},
+            {NULL, NULL}
+        };
+        quic_http3_send_headers(stream, 200, headers);
+
+        const char *json = "{\"status\":\"ok\",\"protocol\":\"h3\"}";
+        quic_http3_send_body(stream, (const uint8_t *)json, strlen(json), true);
+        log_info("[HTTP/3] Health check responded");
+        return;
+    }
+
     /* 404 Not Found */
     quic_http3_send_error(stream, 404, "Not Found");
 }
