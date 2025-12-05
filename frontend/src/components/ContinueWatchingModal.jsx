@@ -31,38 +31,39 @@ const ContinueWatchingModal = ({ position, duration, onContinue, onStartOver, on
 
   return (
     <div
-      className="fixed inset-0 bg-black bg-opacity-75 flex items-center justify-center z-50"
+      className="fixed inset-0 bg-black/90 backdrop-blur-sm flex items-center justify-center z-50"
       onClick={(e) => {
         if (e.target === e.currentTarget && onClose) {
           onClose();
         }
       }}
     >
-      <div className="bg-gray-900 rounded-lg p-8 max-w-md w-full mx-4 shadow-2xl border border-gray-700">
-        <h2 className="text-2xl font-bold text-white mb-4">
+      <div className="bg-zinc-900 border-2 border-zinc-800 p-8 max-w-md w-full mx-4">
+        <h2 className="text-3xl font-black text-white mb-2 uppercase tracking-tighter">
           시청 기록 발견
         </h2>
+        <div className="h-1 w-16 bg-[#ccff00] mb-6"></div>
 
-        <div className="mb-6">
-          <p className="text-gray-300 mb-3">
+        <div className="mb-8">
+          <p className="text-zinc-300 mb-4">
             이전에 보던 위치부터 계속 시청하시겠습니까?
           </p>
 
-          <div className="bg-gray-800 rounded-lg p-4">
-            <div className="flex justify-between text-sm text-gray-400 mb-2">
+          <div className="bg-zinc-800 border-2 border-zinc-700 p-4">
+            <div className="flex justify-between text-xs font-mono text-zinc-500 mb-3 uppercase tracking-wider">
               <span>저장된 위치</span>
-              <span>{formatTime(position)} / {formatTime(duration)}</span>
+              <span className="text-white font-bold">{formatTime(position)} / {formatTime(duration)}</span>
             </div>
 
             {/* 진행률 바 */}
-            <div className="w-full bg-gray-700 rounded-full h-2 overflow-hidden">
+            <div className="w-full bg-zinc-700 h-2 overflow-hidden">
               <div
-                className="bg-red-600 h-full rounded-full transition-all duration-300"
+                className="bg-[#ccff00] h-full transition-all duration-300"
                 style={{ width: `${progress}%` }}
               />
             </div>
 
-            <div className="text-center text-sm text-gray-400 mt-2">
+            <div className="text-center text-xs font-bold text-zinc-400 mt-3 uppercase tracking-wider">
               {progress.toFixed(1)}% 시청 완료
             </div>
           </div>
@@ -71,14 +72,14 @@ const ContinueWatchingModal = ({ position, duration, onContinue, onStartOver, on
         <div className="flex gap-3">
           <button
             onClick={onStartOver}
-            className="flex-1 bg-gray-700 hover:bg-gray-600 text-white font-medium py-3 px-4 rounded-lg transition-colors duration-200"
+            className="flex-1 border-2 border-zinc-700 text-zinc-400 hover:text-white hover:border-zinc-500 font-bold py-4 px-4 transition-all uppercase tracking-wider text-sm"
           >
             처음부터 보기
           </button>
 
           <button
             onClick={onContinue}
-            className="flex-1 bg-red-600 hover:bg-red-700 text-white font-medium py-3 px-4 rounded-lg transition-colors duration-200"
+            className="flex-1 bg-[#ccff00] text-black hover:shadow-[0_0_20px_rgba(204,255,0,0.3)] font-bold py-4 px-4 transition-all uppercase tracking-wider text-sm"
           >
             이어보기
           </button>
@@ -87,7 +88,7 @@ const ContinueWatchingModal = ({ position, duration, onContinue, onStartOver, on
         {onClose && (
           <button
             onClick={onClose}
-            className="w-full mt-3 text-gray-400 hover:text-white text-sm py-2 transition-colors duration-200"
+            className="w-full mt-4 text-zinc-500 hover:text-zinc-300 text-xs py-2 transition-colors uppercase tracking-wider font-bold"
           >
             취소
           </button>

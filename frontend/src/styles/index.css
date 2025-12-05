@@ -3,4 +3,119 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Netflix 스타일은 main.jsx에서 직접 import */
+/* HOFLEX Custom Font - Daegu Bukseongro */
+@font-face {
+  font-family: 'Daegu Bukseongro';
+  src: url('/font/대구북성로 Extrabold.ttf') format('truetype');
+  font-weight: 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* HOFLEX - Neon Brutalism Theme */
+:root {
+  /* Colors */
+  --color-bg-deep: #050505;
+  --color-neon-lime: #ccff00;
+  --color-text-primary: #ffffff;
+  --color-text-secondary: #a1a1aa;
+  --color-border: #1a1a1a;
+
+  /* Shadows */
+  --shadow-neon: 0 0 20px rgba(204, 255, 0, 0.3);
+  --shadow-neon-strong: 0 0 30px rgba(204, 255, 0, 0.5);
+}
+
+@layer base {
+  body {
+    @apply bg-[#050505] text-white antialiased;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', 'Cantarell', sans-serif;
+  }
+
+  h1, h2, h3, h4, h5, h6, .font-display {
+    font-family: 'Daegu Bukseongro', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  }
+
+  * {
+    @apply border-zinc-800;
+  }
+}
+
+@layer components {
+  /* HOFLEX Input Style - Underline Glow */
+  .input-neon {
+    @apply bg-transparent border-0 border-b-2 border-zinc-700 px-0 py-3 text-white placeholder-zinc-500 transition-all duration-300;
+    @apply focus:border-[#ccff00] focus:outline-none;
+  }
+
+  .input-neon:focus {
+    box-shadow: 0 2px 0 0 #ccff00;
+  }
+
+  /* HOFLEX Button Style */
+  .btn-neon {
+    @apply bg-[#ccff00] text-black font-bold px-8 py-4 transition-all duration-300;
+    @apply hover:shadow-[0_0_30px_rgba(204,255,0,0.5)] hover:scale-105;
+  }
+
+  /* HOFLEX Card Style */
+  .card-neon {
+    @apply bg-zinc-900 border-2 border-zinc-800 transition-all duration-300;
+    @apply hover:border-[#ccff00] hover:shadow-[0_0_20px_rgba(204,255,0,0.3)] hover:scale-105;
+  }
+}
+
+/* Custom Animations */
+@layer utilities {
+  @keyframes fadeInUp {
+    from {
+      opacity: 0;
+      transform: translateY(30px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  .animate-fade-in-up {
+    animation: fadeInUp 0.6s ease-out forwards;
+  }
+
+  /* Staggered animation delays for masonry grid */
+  .stagger-delay-1 {
+    animation-delay: 0.1s;
+  }
+  .stagger-delay-2 {
+    animation-delay: 0.2s;
+  }
+  .stagger-delay-3 {
+    animation-delay: 0.3s;
+  }
+
+  /* Film Grain / Noise Texture - Raw & Hip */
+  .noise-texture {
+    position: relative;
+  }
+
+  .noise-texture::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 400 400' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)' opacity='0.15'/%3E%3C/svg%3E");
+    opacity: 0.15;
+    mix-blend-mode: overlay;
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  .noise-texture > * {
+    position: relative;
+    z-index: 2;
+  }
+
+  /* Stronger noise for hero sections */
+  .noise-texture-strong::before {
+    opacity: 0.25;
+  }
+}

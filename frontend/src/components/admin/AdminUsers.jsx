@@ -174,147 +174,152 @@ const AdminUsers = () => {
   );
 
   return (
-    <div className="min-h-screen bg-gray-900">
+    <div className="min-h-screen bg-[#050505]">
       <AdminNav />
 
       <div className="pt-20 px-4 pb-8">
-        <div className="container mx-auto">
+        <div className="max-w-7xl mx-auto">
           {/* 헤더 */}
-          <div className="mb-6 flex items-center justify-between">
-            <div>
-              <h1 className="text-3xl font-bold text-white mb-2">사용자 관리</h1>
-              <p className="text-gray-400">
-                시스템 사용자를 관리하고 권한을 설정합니다
-              </p>
-            </div>
-            <button
-              onClick={handleAddUser}
-              className="flex items-center px-4 py-2 bg-red-600 text-white rounded-md hover:bg-red-700 transition-colors duration-200"
-            >
-              <PlusIcon className="w-5 h-5 mr-2" />
-              사용자 추가
-            </button>
+          <div className="mb-12">
+            <h1 className="font-daegu text-5xl md:text-7xl font-black text-white tracking-tighter mb-3 leading-none">
+              사용자 관리
+            </h1>
+            <div className="h-1.5 w-32 bg-[#ccff00] shadow-[0_0_20px_rgba(204,255,0,0.5)] mb-4"></div>
+            <p className="text-zinc-500 text-sm uppercase tracking-widest mb-2">
+              User Management
+            </p>
+            <p className="text-zinc-400">시스템 사용자를 관리하고 권한을 설정합니다</p>
           </div>
 
           {/* 성공 메시지 */}
           {successMessage && (
-            <div className="mb-4 p-4 bg-green-900/20 border border-green-600 rounded-lg">
-              <p className="text-green-400">{successMessage}</p>
+            <div className="mb-6 bg-[#ccff00]/10 border-l-4 border-[#ccff00] px-6 py-4">
+              <p className="text-[#ccff00] font-medium">{successMessage}</p>
             </div>
           )}
 
-          {/* 검색 바 */}
-          <div className="mb-6">
-            <div className="relative max-w-md">
-              <MagnifyingGlassIcon className="absolute left-3 top-1/2 transform -translate-y-1/2 w-5 h-5 text-gray-400" />
+          {/* 상단 액션 바 */}
+          <div className="mb-6 flex flex-col sm:flex-row gap-4 justify-between items-start sm:items-center">
+            {/* 검색 바 */}
+            <div className="relative w-full sm:w-96">
+              <MagnifyingGlassIcon className="absolute left-4 top-1/2 transform -translate-y-1/2 w-5 h-5 text-zinc-500" />
               <input
                 type="text"
                 placeholder="사용자 이름 또는 이메일로 검색..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full pl-10 pr-4 py-2 bg-gray-800 text-white rounded-lg border border-gray-700 focus:border-red-600 focus:outline-none"
+                className="w-full pl-12 pr-4 py-3 bg-zinc-900 border-2 border-zinc-800 text-white focus:border-[#ccff00] focus:outline-none transition-colors uppercase tracking-wider text-xs"
               />
             </div>
+
+            {/* 추가 버튼 */}
+            <button
+              onClick={handleAddUser}
+              className="flex items-center px-6 py-3 bg-[#ccff00] text-black hover:shadow-[0_0_20px_rgba(204,255,0,0.3)] transition-all text-xs uppercase tracking-wider font-bold"
+            >
+              <PlusIcon className="w-4 h-4 mr-2" />
+              사용자 추가
+            </button>
           </div>
 
           {/* 사용자 테이블 */}
           {loading ? (
-            <div className="bg-gray-800 rounded-lg p-8">
+            <div className="bg-zinc-900 border-2 border-zinc-800 p-8">
               <div className="animate-pulse">
-                <div className="h-10 bg-gray-700 rounded mb-4"></div>
+                <div className="h-10 bg-zinc-800 mb-4"></div>
                 {[1, 2, 3].map(i => (
-                  <div key={i} className="h-16 bg-gray-700 rounded mb-2"></div>
+                  <div key={i} className="h-16 bg-zinc-800 mb-2"></div>
                 ))}
               </div>
             </div>
           ) : error ? (
-            <div className="bg-red-900/20 border border-red-600 rounded-lg p-4">
-              <p className="text-red-400">{error}</p>
+            <div className="bg-red-950/50 border-l-4 border-red-500 px-6 py-4">
+              <p className="text-red-300">{error}</p>
             </div>
           ) : (
-            <div className="bg-gray-800 rounded-lg overflow-hidden">
+            <div className="bg-zinc-900 border-2 border-zinc-800 overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full">
-                  <thead className="bg-gray-900">
+                  <thead className="bg-[#050505] border-b-2 border-zinc-800">
                     <tr>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider">
+                      <th className="px-6 py-4 text-left text-xs font-bold text-zinc-500 uppercase tracking-wider">
                         ID
                       </th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider">
+                      <th className="px-6 py-4 text-left text-xs font-bold text-zinc-500 uppercase tracking-wider">
                         사용자명
                       </th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider">
+                      <th className="px-6 py-4 text-left text-xs font-bold text-zinc-500 uppercase tracking-wider">
                         이메일
                       </th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider">
+                      <th className="px-6 py-4 text-left text-xs font-bold text-zinc-500 uppercase tracking-wider">
                         권한
                       </th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider">
+                      <th className="px-6 py-4 text-left text-xs font-bold text-zinc-500 uppercase tracking-wider">
                         가입일
                       </th>
-                      <th className="px-6 py-3 text-right text-xs font-medium text-gray-400 uppercase tracking-wider">
+                      <th className="px-6 py-4 text-right text-xs font-bold text-zinc-500 uppercase tracking-wider">
                         작업
                       </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-gray-700">
+                  <tbody className="divide-y divide-zinc-800">
                     {filteredUsers.map((user) => (
                       <tr
                         key={user.user_id}
-                        className="hover:bg-gray-700/50 transition-colors duration-150"
+                        className="hover:bg-zinc-800/50 transition-colors duration-200"
                       >
-                        <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-300">
-                          {user.user_id}
+                        <td className="px-6 py-4 whitespace-nowrap text-sm text-zinc-400 font-mono">
+                          #{user.user_id}
                         </td>
                         <td className="px-6 py-4 whitespace-nowrap">
-                          <div className="flex items-center">
-                            <span className="text-sm font-medium text-white">
+                          <div className="flex items-center gap-2">
+                            <span className="text-sm font-bold text-white uppercase tracking-wide">
                               {user.username}
                             </span>
                             {user.user_id === currentUser.user_id && (
-                              <span className="ml-2 px-2 py-1 text-xs bg-blue-600 text-white rounded">
+                              <span className="px-2 py-1 text-xs bg-[#ccff00] text-black font-bold uppercase tracking-wider">
                                 본인
                               </span>
                             )}
                           </div>
                         </td>
-                        <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-300">
+                        <td className="px-6 py-4 whitespace-nowrap text-sm text-zinc-400">
                           {user.email || '-'}
                         </td>
                         <td className="px-6 py-4 whitespace-nowrap">
                           {user.is_admin ? (
-                            <span className="px-2 py-1 inline-flex text-xs leading-5 font-semibold rounded-full bg-red-900 text-red-200">
+                            <span className="px-3 py-1 inline-flex items-center text-xs font-bold uppercase tracking-wider bg-[#ccff00]/10 border border-[#ccff00] text-[#ccff00]">
                               <ShieldCheckIcon className="w-4 h-4 mr-1" />
                               관리자
                             </span>
                           ) : (
-                            <span className="px-2 py-1 inline-flex text-xs leading-5 font-semibold rounded-full bg-gray-700 text-gray-300">
+                            <span className="px-3 py-1 inline-flex text-xs font-bold uppercase tracking-wider border border-zinc-700 text-zinc-500">
                               일반
                             </span>
                           )}
                         </td>
-                        <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-300">
+                        <td className="px-6 py-4 whitespace-nowrap text-sm text-zinc-400 font-mono">
                           {new Date(user.created_at).toLocaleDateString('ko-KR')}
                         </td>
                         <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
                           <div className="flex items-center justify-end space-x-2">
                             <button
                               onClick={() => handleToggleAdmin(user)}
-                              className="p-1.5 text-gray-400 hover:text-yellow-400 hover:bg-gray-700 rounded transition-colors duration-200"
+                              className="p-2 border border-zinc-700 text-zinc-400 hover:text-[#ccff00] hover:border-[#ccff00] transition-all"
                               title={user.is_admin ? '관리자 권한 제거' : '관리자 권한 부여'}
                             >
                               <ShieldCheckIcon className="w-4 h-4" />
                             </button>
                             <button
                               onClick={() => handleResetPassword(user)}
-                              className="p-1.5 text-gray-400 hover:text-blue-400 hover:bg-gray-700 rounded transition-colors duration-200"
+                              className="p-2 border border-zinc-700 text-zinc-400 hover:text-white hover:border-zinc-500 transition-all"
                               title="비밀번호 재설정"
                             >
                               <KeyIcon className="w-4 h-4" />
                             </button>
                             <button
                               onClick={() => handleDeleteUser(user)}
-                              className="p-1.5 text-gray-400 hover:text-red-400 hover:bg-gray-700 rounded transition-colors duration-200"
+                              className="p-2 border border-zinc-700 text-zinc-400 hover:text-red-400 hover:border-red-500 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                               title="삭제"
                               disabled={user.user_id === currentUser.user_id}
                             >
@@ -328,8 +333,8 @@ const AdminUsers = () => {
                 </table>
 
                 {filteredUsers.length === 0 && (
-                  <div className="text-center py-8">
-                    <p className="text-gray-400">사용자가 없습니다.</p>
+                  <div className="text-center py-12">
+                    <p className="text-zinc-500 uppercase tracking-wider text-sm">사용자가 없습니다.</p>
                   </div>
                 )}
               </div>
@@ -337,14 +342,16 @@ const AdminUsers = () => {
           )}
 
           {/* 통계 */}
-          <div className="mt-4 flex items-center justify-between text-sm text-gray-400">
-            <div>
-              전체 {users.length}명 (관리자: {users.filter(u => u.is_admin).length}명)
+          <div className="mt-6 flex items-center justify-between text-sm">
+            <div className="text-zinc-500 font-mono">
+              전체 <span className="text-white font-bold">{users.length}</span>명
+              <span className="text-zinc-700 mx-2">|</span>
+              관리자 <span className="text-[#ccff00] font-bold">{users.filter(u => u.is_admin).length}</span>명
             </div>
             {users.filter(u => u.is_admin).length <= 1 && (
-              <div className="flex items-center text-yellow-400">
-                <ExclamationTriangleIcon className="w-4 h-4 mr-1" />
-                최소 1명의 관리자가 필요합니다
+              <div className="flex items-center text-yellow-400 border border-yellow-600/30 bg-yellow-950/20 px-3 py-2">
+                <ExclamationTriangleIcon className="w-4 h-4 mr-2" />
+                <span className="text-xs uppercase tracking-wider font-bold">최소 1명의 관리자가 필요합니다</span>
               </div>
             )}
           </div>

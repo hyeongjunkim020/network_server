@@ -139,205 +139,210 @@ const AdminVideos = () => {
   );
 
   return (
-    <div className="min-h-screen bg-gray-900">
+    <div className="min-h-screen bg-[#050505]">
       <AdminNav />
 
       <div className="pt-20 px-4 pb-8">
-        <div className="container mx-auto">
+        <div className="max-w-7xl mx-auto">
           {/* 헤더 */}
-          <div className="mb-6 flex items-center justify-between">
-            <div>
-              <h1 className="text-3xl font-bold text-white mb-2">영상 관리</h1>
-              <p className="text-gray-400">
-                영상을 관리하고 새로운 영상을 추가합니다
-              </p>
+          <div className="mb-12">
+            <h1 className="font-daegu text-5xl md:text-7xl font-black text-white tracking-tighter mb-3 leading-none">
+              영상 관리
+            </h1>
+            <div className="h-1.5 w-32 bg-[#ccff00] shadow-[0_0_20px_rgba(204,255,0,0.5)] mb-4"></div>
+            <p className="text-zinc-500 text-sm uppercase tracking-widest mb-2">
+              Video Management
+            </p>
+            <p className="text-zinc-400">영상을 관리하고 새로운 영상을 추가합니다</p>
+          </div>
+
+          {/* 성공 메시지 */}
+          {successMessage && (
+            <div className="mb-6 bg-[#ccff00]/10 border-l-4 border-[#ccff00] px-6 py-4">
+              <p className="text-[#ccff00] font-medium">{successMessage}</p>
             </div>
-            <div className="flex space-x-3">
+          )}
+
+          {/* 에러 메시지 */}
+          {error && (
+            <div className="mb-6 bg-red-950/50 border-l-4 border-red-500 px-6 py-4">
+              <p className="text-red-300">{error}</p>
+            </div>
+          )}
+
+          {/* 통계 카드 */}
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-8">
+            <div className="bg-zinc-900 border-2 border-zinc-800 p-6 transition-all duration-300 hover:border-[#ccff00] hover:shadow-[0_0_20px_rgba(204,255,0,0.3)]">
+              <div className="flex items-start justify-between mb-4">
+                <div className="p-3 bg-[#ccff00]/10 border border-[#ccff00]/30">
+                  <FilmIcon className="w-6 h-6 text-[#ccff00]" />
+                </div>
+              </div>
+              <p className="text-zinc-500 text-xs uppercase tracking-wider mb-2">전체 영상</p>
+              <p className="text-3xl font-black text-white">{stats.total_videos}</p>
+            </div>
+            <div className="bg-zinc-900 border-2 border-zinc-800 p-6 transition-all duration-300 hover:border-[#ccff00] hover:shadow-[0_0_20px_rgba(204,255,0,0.3)]">
+              <div className="flex items-start justify-between mb-4">
+                <div className="p-3 bg-[#ccff00]/10 border border-[#ccff00]/30">
+                  <ServerStackIcon className="w-6 h-6 text-[#ccff00]" />
+                </div>
+              </div>
+              <p className="text-zinc-500 text-xs uppercase tracking-wider mb-2">총 용량</p>
+              <p className="text-3xl font-black text-white">{formatBytes(stats.total_size)}</p>
+            </div>
+            <div className="bg-zinc-900 border-2 border-zinc-800 p-6 transition-all duration-300 hover:border-[#ccff00] hover:shadow-[0_0_20px_rgba(204,255,0,0.3)]">
+              <div className="flex items-start justify-between mb-4">
+                <div className="p-3 bg-[#ccff00]/10 border border-[#ccff00]/30">
+                  <ClockIcon className="w-6 h-6 text-[#ccff00]" />
+                </div>
+              </div>
+              <p className="text-zinc-500 text-xs uppercase tracking-wider mb-2">총 재생시간</p>
+              <p className="text-3xl font-black text-white">{formatDuration(stats.total_duration)}</p>
+            </div>
+            <div className="bg-zinc-900 border-2 border-zinc-800 p-6 transition-all duration-300 hover:border-[#ccff00] hover:shadow-[0_0_20px_rgba(204,255,0,0.3)]">
+              <div className="flex items-start justify-between mb-4">
+                <div className="p-3 bg-[#ccff00]/10 border border-[#ccff00]/30">
+                  <PlayIcon className="w-6 h-6 text-[#ccff00]" />
+                </div>
+              </div>
+              <p className="text-zinc-500 text-xs uppercase tracking-wider mb-2">총 조회수</p>
+              <p className="text-3xl font-black text-white">{stats.total_views.toLocaleString()}</p>
+            </div>
+          </div>
+
+          {/* 상단 액션 바 */}
+          <div className="mb-6 flex flex-col sm:flex-row gap-4 justify-between items-start sm:items-center">
+            {/* 검색 바 */}
+            <div className="relative w-full sm:w-96">
+              <MagnifyingGlassIcon className="absolute left-4 top-1/2 transform -translate-y-1/2 w-5 h-5 text-zinc-500" />
+              <input
+                type="text"
+                placeholder="영상 제목 또는 파일명으로 검색..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="w-full pl-12 pr-4 py-3 bg-zinc-900 border-2 border-zinc-800 text-white focus:border-[#ccff00] focus:outline-none transition-colors uppercase tracking-wider text-xs"
+              />
+            </div>
+
+            {/* 액션 버튼 */}
+            <div className="flex gap-3">
               <button
                 onClick={handleScanFolder}
                 disabled={scanning}
-                className="flex items-center px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
+                className="flex items-center px-6 py-3 border-2 border-zinc-700 text-zinc-400 hover:text-white hover:border-zinc-500 transition-all text-xs uppercase tracking-wider font-bold disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {scanning ? (
                   <>
-                    <ArrowPathIcon className="w-5 h-5 mr-2 animate-spin" />
+                    <ArrowPathIcon className="w-4 h-4 mr-2 animate-spin" />
                     스캔 중...
                   </>
                 ) : (
                   <>
-                    <FolderOpenIcon className="w-5 h-5 mr-2" />
+                    <FolderOpenIcon className="w-4 h-4 mr-2" />
                     폴더 스캔
                   </>
                 )}
               </button>
               <Link
                 to="/upload"
-                className="flex items-center px-4 py-2 bg-red-600 text-white rounded-md hover:bg-red-700 transition-colors duration-200"
+                className="flex items-center px-6 py-3 bg-[#ccff00] text-black hover:shadow-[0_0_20px_rgba(204,255,0,0.3)] transition-all text-xs uppercase tracking-wider font-bold"
               >
-                <PlusIcon className="w-5 h-5 mr-2" />
+                <PlusIcon className="w-4 h-4 mr-2" />
                 영상 업로드
               </Link>
             </div>
           </div>
 
-          {/* 성공 메시지 */}
-          {successMessage && (
-            <div className="mb-4 p-4 bg-green-900/20 border border-green-600 rounded-lg">
-              <p className="text-green-400">{successMessage}</p>
-            </div>
-          )}
-
-          {/* 에러 메시지 */}
-          {error && (
-            <div className="mb-4 p-4 bg-red-900/20 border border-red-600 rounded-lg">
-              <p className="text-red-400">{error}</p>
-            </div>
-          )}
-
-          {/* 통계 카드 */}
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
-            <div className="bg-gray-800 rounded-lg p-4 border border-gray-700">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-gray-400 text-sm">전체 영상</p>
-                  <p className="text-2xl font-bold text-white">{stats.total_videos}</p>
-                </div>
-                <FilmIcon className="w-8 h-8 text-blue-500" />
-              </div>
-            </div>
-            <div className="bg-gray-800 rounded-lg p-4 border border-gray-700">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-gray-400 text-sm">총 용량</p>
-                  <p className="text-2xl font-bold text-white">{formatBytes(stats.total_size)}</p>
-                </div>
-                <ServerStackIcon className="w-8 h-8 text-green-500" />
-              </div>
-            </div>
-            <div className="bg-gray-800 rounded-lg p-4 border border-gray-700">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-gray-400 text-sm">총 재생시간</p>
-                  <p className="text-2xl font-bold text-white">{formatDuration(stats.total_duration)}</p>
-                </div>
-                <ClockIcon className="w-8 h-8 text-purple-500" />
-              </div>
-            </div>
-            <div className="bg-gray-800 rounded-lg p-4 border border-gray-700">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-gray-400 text-sm">총 조회수</p>
-                  <p className="text-2xl font-bold text-white">{stats.total_views.toLocaleString()}</p>
-                </div>
-                <PlayIcon className="w-8 h-8 text-red-500" />
-              </div>
-            </div>
-          </div>
-
-          {/* 검색 바 */}
-          <div className="mb-6">
-            <div className="relative max-w-md">
-              <MagnifyingGlassIcon className="absolute left-3 top-1/2 transform -translate-y-1/2 w-5 h-5 text-gray-400" />
-              <input
-                type="text"
-                placeholder="영상 제목 또는 파일명으로 검색..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full pl-10 pr-4 py-2 bg-gray-800 text-white rounded-lg border border-gray-700 focus:border-red-600 focus:outline-none"
-              />
-            </div>
-          </div>
-
           {/* 영상 테이블 */}
           {loading ? (
-            <div className="bg-gray-800 rounded-lg p-8">
+            <div className="bg-zinc-900 border-2 border-zinc-800 p-8">
               <div className="animate-pulse">
-                <div className="h-10 bg-gray-700 rounded mb-4"></div>
+                <div className="h-10 bg-zinc-800 mb-4"></div>
                 {[1, 2, 3].map(i => (
-                  <div key={i} className="h-20 bg-gray-700 rounded mb-2"></div>
+                  <div key={i} className="h-20 bg-zinc-800 mb-2"></div>
                 ))}
               </div>
             </div>
           ) : (
-            <div className="bg-gray-800 rounded-lg overflow-hidden">
+            <div className="bg-zinc-900 border-2 border-zinc-800 overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full">
-                  <thead className="bg-gray-900">
+                  <thead className="bg-[#050505] border-b-2 border-zinc-800">
                     <tr>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider">
+                      <th className="px-6 py-4 text-left text-xs font-bold text-zinc-500 uppercase tracking-wider">
                         썸네일
                       </th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider">
+                      <th className="px-6 py-4 text-left text-xs font-bold text-zinc-500 uppercase tracking-wider">
                         제목
                       </th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider">
+                      <th className="px-6 py-4 text-left text-xs font-bold text-zinc-500 uppercase tracking-wider">
                         파일명
                       </th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider">
+                      <th className="px-6 py-4 text-left text-xs font-bold text-zinc-500 uppercase tracking-wider">
                         크기
                       </th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider">
+                      <th className="px-6 py-4 text-left text-xs font-bold text-zinc-500 uppercase tracking-wider">
                         재생시간
                       </th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider">
+                      <th className="px-6 py-4 text-left text-xs font-bold text-zinc-500 uppercase tracking-wider">
                         조회수
                       </th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider">
+                      <th className="px-6 py-4 text-left text-xs font-bold text-zinc-500 uppercase tracking-wider">
                         업로드일
                       </th>
-                      <th className="px-6 py-3 text-right text-xs font-medium text-gray-400 uppercase tracking-wider">
+                      <th className="px-6 py-4 text-right text-xs font-bold text-zinc-500 uppercase tracking-wider">
                         작업
                       </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-gray-700">
+                  <tbody className="divide-y divide-zinc-800">
                     {filteredVideos.map((video) => (
                       <tr
                         key={video.video_id}
-                        className="hover:bg-gray-700/50 transition-colors duration-150"
+                        className="hover:bg-zinc-800/50 transition-colors duration-200"
                       >
                         <td className="px-6 py-4 whitespace-nowrap">
                           {video.thumbnail_path ? (
                             <img
                               src={`${CONFIG.API_BASE_URL}/${video.thumbnail_path}`}
                               alt={video.title}
-                              className="w-20 h-12 object-cover rounded"
+                              className="w-24 h-14 object-cover border-2 border-zinc-700"
                             />
                           ) : (
-                            <div className="w-20 h-12 bg-gray-700 rounded flex items-center justify-center">
-                              <FilmIcon className="w-6 h-6 text-gray-500" />
+                            <div className="w-24 h-14 bg-zinc-800 border-2 border-zinc-700 flex items-center justify-center">
+                              <FilmIcon className="w-6 h-6 text-zinc-600" />
                             </div>
                           )}
                         </td>
                         <td className="px-6 py-4">
                           <Link
                             to={`/player/${video.video_id}`}
-                            className="text-white hover:text-red-500 font-medium transition-colors duration-200"
+                            className="text-white hover:text-[#ccff00] font-bold uppercase tracking-wide transition-colors duration-200"
                           >
                             {video.title}
                           </Link>
                         </td>
-                        <td className="px-6 py-4 text-sm text-gray-300">
+                        <td className="px-6 py-4 text-sm text-zinc-400 font-mono">
                           <span className="truncate max-w-xs block" title={video.file_path}>
                             {video.file_path?.split('/').pop() || '-'}
                           </span>
                         </td>
-                        <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-300">
+                        <td className="px-6 py-4 whitespace-nowrap text-sm text-zinc-400 font-mono">
                           {formatBytes(video.file_size)}
                         </td>
-                        <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-300">
+                        <td className="px-6 py-4 whitespace-nowrap text-sm text-zinc-400 font-mono">
                           {formatDuration(video.duration)}
                         </td>
-                        <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-300">
+                        <td className="px-6 py-4 whitespace-nowrap text-sm text-zinc-400 font-mono">
                           {video.view_count || 0}
                         </td>
-                        <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-300">
+                        <td className="px-6 py-4 whitespace-nowrap text-sm text-zinc-400 font-mono">
                           {new Date(video.upload_date).toLocaleDateString('ko-KR')}
                         </td>
                         <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
                           <button
                             onClick={() => handleDeleteVideo(video)}
-                            className="p-1.5 text-gray-400 hover:text-red-400 hover:bg-gray-700 rounded transition-colors duration-200"
+                            className="p-2 border border-zinc-700 text-zinc-400 hover:text-red-400 hover:border-red-500 transition-all"
                             title="영상 삭제"
                           >
                             <TrashIcon className="w-4 h-4" />
@@ -349,8 +354,8 @@ const AdminVideos = () => {
                 </table>
 
                 {filteredVideos.length === 0 && (
-                  <div className="text-center py-8">
-                    <p className="text-gray-400">영상이 없습니다.</p>
+                  <div className="text-center py-12">
+                    <p className="text-zinc-500 uppercase tracking-wider text-sm">영상이 없습니다.</p>
                   </div>
                 )}
               </div>
@@ -358,12 +363,12 @@ const AdminVideos = () => {
           )}
 
           {/* 안내 메시지 */}
-          <div className="mt-4 p-4 bg-yellow-900/20 border border-yellow-600/50 rounded-lg">
+          <div className="mt-6 bg-yellow-950/20 border-l-4 border-yellow-600 px-6 py-4">
             <div className="flex items-start">
-              <ExclamationTriangleIcon className="w-5 h-5 text-yellow-500 mt-0.5 mr-2 flex-shrink-0" />
+              <ExclamationTriangleIcon className="w-5 h-5 text-yellow-500 mt-0.5 mr-3 flex-shrink-0" />
               <div className="text-sm text-yellow-400">
-                <p className="font-semibold mb-1">중요 안내</p>
-                <ul className="list-disc list-inside space-y-1">
+                <p className="font-bold uppercase tracking-wider mb-2">중요 안내</p>
+                <ul className="list-disc list-inside space-y-1 text-yellow-300/80">
                   <li>영상 삭제 시 DB, 비디오 파일, 썸네일이 모두 삭제됩니다.</li>
                   <li>삭제된 영상은 복구할 수 없으니 신중하게 진행하세요.</li>
                   <li>폴더 스캔은 videos 폴더의 파일을 DB에 등록합니다.</li>

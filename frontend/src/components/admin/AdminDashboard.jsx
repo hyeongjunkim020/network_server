@@ -105,32 +105,38 @@ const AdminDashboard = () => {
   ];
 
   return (
-    <div className="min-h-screen bg-gray-900">
+    <div className="min-h-screen bg-[#050505]">
       <AdminNav />
 
       {/* 메인 컨텐츠 */}
       <div className="pt-20 px-4 pb-8">
-        <div className="container mx-auto">
+        <div className="max-w-7xl mx-auto">
           {/* 헤더 */}
-          <div className="mb-8">
-            <h1 className="text-3xl font-bold text-white mb-2">관리자 대시보드</h1>
-            <p className="text-gray-400">시스템 상태와 통계를 한눈에 확인하세요</p>
+          <div className="mb-12">
+            <h1 className="font-daegu text-5xl md:text-7xl font-black text-white tracking-tighter mb-3 leading-none">
+              관리자 대시보드
+            </h1>
+            <div className="h-1.5 w-32 bg-[#ccff00] shadow-[0_0_20px_rgba(204,255,0,0.5)] mb-4"></div>
+            <p className="text-zinc-500 text-sm uppercase tracking-widest mb-2">
+              Admin Dashboard
+            </p>
+            <p className="text-zinc-400">시스템 상태와 통계를 한눈에 확인하세요</p>
           </div>
 
           {/* 통계 카드 */}
           {loading ? (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
               {[1, 2, 3, 4].map((i) => (
-                <div key={i} className="bg-gray-800 rounded-lg p-6 animate-pulse">
-                  <div className="h-12 bg-gray-700 rounded mb-4"></div>
-                  <div className="h-8 bg-gray-700 rounded mb-2"></div>
-                  <div className="h-4 bg-gray-700 rounded w-2/3"></div>
+                <div key={i} className="bg-zinc-900 border-2 border-zinc-800 p-6 animate-pulse">
+                  <div className="h-12 bg-zinc-800 mb-4"></div>
+                  <div className="h-8 bg-zinc-800 mb-2"></div>
+                  <div className="h-4 bg-zinc-800 w-2/3"></div>
                 </div>
               ))}
             </div>
           ) : error ? (
-            <div className="bg-red-900/20 border border-red-600 rounded-lg p-4 mb-8">
-              <p className="text-red-400">{error}</p>
+            <div className="bg-red-950/50 border-l-4 border-red-500 px-6 py-4 mb-8">
+              <p className="text-red-300">{error}</p>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
@@ -142,26 +148,26 @@ const AdminDashboard = () => {
                   <CardWrapper
                     key={index}
                     to={card.link || '#'}
-                    className={`bg-gray-800 rounded-lg p-6 border border-gray-700 hover:border-gray-600 transition-all duration-200 ${
-                      card.link ? 'cursor-pointer hover:transform hover:scale-105' : ''
+                    className={`bg-zinc-900 border-2 border-zinc-800 p-6 transition-all duration-300 hover:border-[#ccff00] hover:shadow-[0_0_20px_rgba(204,255,0,0.3)] ${
+                      card.link ? 'cursor-pointer hover:scale-105' : ''
                     }`}
                   >
                     <div className="flex items-start justify-between mb-4">
-                      <div className={`p-3 rounded-lg ${card.color}`}>
-                        <Icon className="w-6 h-6 text-white" />
+                      <div className="p-3 bg-[#ccff00]/10 border border-[#ccff00]/30">
+                        <Icon className="w-6 h-6 text-[#ccff00]" />
                       </div>
                       {index === 0 && (
-                        <span className="text-green-400 text-xs">
+                        <span className="text-[#ccff00] text-xs">
                           <ArrowUpIcon className="w-4 h-4" />
                         </span>
                       )}
                     </div>
                     <div>
-                      <p className="text-gray-400 text-sm mb-1">{card.title}</p>
-                      <p className="text-3xl font-bold text-white mb-1">
+                      <p className="text-zinc-500 text-xs uppercase tracking-wider mb-2">{card.title}</p>
+                      <p className="text-3xl font-black text-white mb-1">
                         {card.value.toLocaleString()}
                       </p>
-                      <p className="text-gray-500 text-xs">{card.subtitle}</p>
+                      <p className="text-zinc-600 text-xs">{card.subtitle}</p>
                     </div>
                   </CardWrapper>
                 );
@@ -171,8 +177,8 @@ const AdminDashboard = () => {
 
           {/* 빠른 액세스 */}
           <div className="mb-8">
-            <h2 className="text-xl font-semibold text-white mb-4">빠른 작업</h2>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <h2 className="text-2xl font-bold text-white mb-6 uppercase tracking-wider">빠른 작업</h2>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
               {quickActions.map((action, index) => {
                 const Icon = action.icon;
 
@@ -180,15 +186,17 @@ const AdminDashboard = () => {
                   <Link
                     key={index}
                     to={action.link}
-                    className="bg-gray-800 rounded-lg p-6 border border-gray-700 hover:border-gray-600 hover:bg-gray-750 transition-all duration-200 group"
+                    className="bg-zinc-900 border-2 border-zinc-800 p-6 transition-all duration-300 hover:border-[#ccff00] hover:shadow-[0_0_20px_rgba(204,255,0,0.3)] hover:scale-105 group"
                   >
-                    <div className="flex items-center mb-3">
-                      <Icon className={`w-8 h-8 ${action.color} mr-3`} />
-                      <h3 className="text-white font-semibold text-lg">
+                    <div className="flex items-center mb-4">
+                      <div className="p-2 bg-[#ccff00]/10 border border-[#ccff00]/30 mr-3">
+                        <Icon className="w-8 h-8 text-[#ccff00]" />
+                      </div>
+                      <h3 className="text-white font-bold text-lg uppercase tracking-wide">
                         {action.title}
                       </h3>
                     </div>
-                    <p className="text-gray-400 text-sm">{action.description}</p>
+                    <p className="text-zinc-500 text-sm">{action.description}</p>
                   </Link>
                 );
               })}
@@ -196,20 +204,20 @@ const AdminDashboard = () => {
           </div>
 
           {/* 최근 활동 */}
-          <div className="bg-gray-800 rounded-lg p-6 border border-gray-700">
-            <h2 className="text-xl font-semibold text-white mb-4">최근 활동</h2>
-            <div className="space-y-3">
-              <div className="flex items-center text-gray-400">
-                <span className="w-32 text-sm">10분 전</span>
-                <span className="text-white">새 사용자 등록: user123</span>
+          <div className="bg-zinc-900 border-2 border-zinc-800 p-6">
+            <h2 className="text-2xl font-bold text-white mb-6 uppercase tracking-wider">최근 활동</h2>
+            <div className="space-y-4">
+              <div className="flex items-center border-l-2 border-[#ccff00] pl-4 py-2">
+                <span className="w-32 text-zinc-500 text-sm font-mono">10분 전</span>
+                <span className="text-zinc-300">새 사용자 등록: <span className="text-white font-medium">user123</span></span>
               </div>
-              <div className="flex items-center text-gray-400">
-                <span className="w-32 text-sm">1시간 전</span>
-                <span className="text-white">영상 업로드: movie.mp4</span>
+              <div className="flex items-center border-l-2 border-zinc-700 pl-4 py-2">
+                <span className="w-32 text-zinc-500 text-sm font-mono">1시간 전</span>
+                <span className="text-zinc-300">영상 업로드: <span className="text-white font-medium">movie.mp4</span></span>
               </div>
-              <div className="flex items-center text-gray-400">
-                <span className="w-32 text-sm">3시간 전</span>
-                <span className="text-white">시스템 스캔 완료: 5개 영상 추가</span>
+              <div className="flex items-center border-l-2 border-zinc-700 pl-4 py-2">
+                <span className="w-32 text-zinc-500 text-sm font-mono">3시간 전</span>
+                <span className="text-zinc-300">시스템 스캔 완료: <span className="text-white font-medium">5개 영상 추가</span></span>
               </div>
             </div>
           </div>

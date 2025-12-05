@@ -1,3 +1,4 @@
+// HOFLEX 회원가입 - Digital Portal
 import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import axios from 'axios';
@@ -19,6 +20,11 @@ const Register = () => {
     // 유효성 검사
     if (!username || !password) {
       setError('사용자명과 비밀번호를 입력해주세요.');
+      return;
+    }
+
+    if (username.length < 3) {
+      setError('사용자명은 최소 3자 이상이어야 합니다.');
       return;
     }
 
@@ -66,121 +72,127 @@ const Register = () => {
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-gray-900 via-black to-gray-900 flex items-center justify-center p-4">
-      <div className="w-full max-w-md">
-        <div className="bg-gray-800 rounded-2xl shadow-2xl p-8">
-          {/* 헤더 */}
-          <div className="text-center mb-8">
-            <h1 className="text-3xl font-bold text-white mb-2">
-              OTT Streaming
+    <div className="min-h-screen bg-gradient-to-b from-zinc-900 to-black noise-texture flex items-center justify-center px-4">
+      {/* Desktop: Split Screen Layout */}
+      <div className="w-full max-w-6xl grid md:grid-cols-2 gap-0 md:gap-16 items-center">
+
+        {/* Left: HOFLEX Branding */}
+        <div className="hidden md:block">
+          <div className="space-y-8">
+            <h1 className="font-daegu text-[#ccff00] text-9xl font-black tracking-tighter leading-none">
+              HOFLEX
             </h1>
-            <p className="text-gray-400">회원가입</p>
+            <div className="space-y-3">
+              <p className="font-daegu text-white text-4xl font-black tracking-tighter">
+                취향을 플렉스하다
+              </p>
+              <p className="text-zinc-500 text-xs uppercase tracking-[0.3em] font-light">
+                FLEX YOUR TASTE
+              </p>
+            </div>
+            <div className="h-1 w-40 bg-[#ccff00] shadow-[0_0_20px_rgba(204,255,0,0.5)]"></div>
+            <p className="text-zinc-600 text-xs uppercase tracking-widest">
+              김형준, 서송재<br/>
+              호서대학교 컴퓨터공학부
+            </p>
+          </div>
+        </div>
+
+        {/* Right: Register Form */}
+        <div className="w-full max-w-md mx-auto">
+          {/* Mobile Logo */}
+          <div className="md:hidden text-center mb-12">
+            <h1 className="font-daegu text-[#ccff00] text-7xl font-black tracking-tighter">
+              HOFLEX
+            </h1>
+            <div className="h-1 w-24 bg-[#ccff00] mx-auto my-4"></div>
+            <p className="font-daegu text-white text-2xl font-black tracking-tighter">
+              취향을 플렉스하다
+            </p>
+            <p className="text-zinc-600 text-xs mt-2 uppercase tracking-[0.3em] font-light">
+              FLEX YOUR TASTE
+            </p>
           </div>
 
-          {/* 에러 메시지 */}
-          {error && (
-            <div className="mb-6 p-4 bg-red-900/50 border border-red-500 rounded-lg">
-              <p className="text-red-300 text-sm">{error}</p>
-            </div>
-          )}
-
-          {/* 회원가입 폼 */}
-          <form onSubmit={handleSubmit} className="space-y-6">
+          {/* Register Form */}
+          <form onSubmit={handleSubmit} className="space-y-8">
             <div>
-              <label className="block text-gray-300 text-sm font-medium mb-2">
+              <label className="block text-zinc-400 text-xs uppercase tracking-wider mb-3">
                 사용자명
               </label>
               <input
                 type="text"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                className="w-full px-4 py-3 bg-gray-900 border border-gray-700 rounded-lg text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all"
                 placeholder="사용자명을 입력하세요"
                 disabled={loading}
+                minLength={3}
+                required
+                className="input-neon w-full text-lg"
               />
+              <p className="mt-2 text-xs text-zinc-600">최소 3자 이상</p>
             </div>
 
             <div>
-              <label className="block text-gray-300 text-sm font-medium mb-2">
+              <label className="block text-zinc-400 text-xs uppercase tracking-wider mb-3">
                 비밀번호
               </label>
               <input
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="w-full px-4 py-3 bg-gray-900 border border-gray-700 rounded-lg text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all"
-                placeholder="비밀번호를 입력하세요"
+                placeholder="••••••••"
                 disabled={loading}
+                minLength={6}
+                required
+                className="input-neon w-full text-lg"
               />
-              <p className="mt-1 text-xs text-gray-500">최소 6자 이상</p>
+              <p className="mt-2 text-xs text-zinc-600">최소 6자 이상</p>
             </div>
 
             <div>
-              <label className="block text-gray-300 text-sm font-medium mb-2">
+              <label className="block text-zinc-400 text-xs uppercase tracking-wider mb-3">
                 비밀번호 확인
               </label>
               <input
                 type="password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
-                className="w-full px-4 py-3 bg-gray-900 border border-gray-700 rounded-lg text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all"
-                placeholder="비밀번호를 다시 입력하세요"
+                placeholder="••••••••"
                 disabled={loading}
+                minLength={6}
+                required
+                className="input-neon w-full text-lg"
               />
             </div>
+
+            {error && (
+              <div className="bg-red-950/50 border-l-4 border-red-500 px-4 py-3">
+                <p className="text-red-300 text-sm">{error}</p>
+              </div>
+            )}
 
             <button
               type="submit"
               disabled={loading}
-              className={`w-full py-3 px-4 rounded-lg font-medium transition-all ${
-                loading
-                  ? 'bg-gray-700 text-gray-400 cursor-not-allowed'
-                  : 'bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-700 hover:to-purple-700 text-white shadow-lg hover:shadow-xl transform hover:scale-105'
-              }`}
+              className="btn-neon w-full text-xl uppercase tracking-wider"
             >
-              {loading ? (
-                <div className="flex items-center justify-center">
-                  <svg className="animate-spin h-5 w-5 mr-3" viewBox="0 0 24 24">
-                    <circle
-                      className="opacity-25"
-                      cx="12"
-                      cy="12"
-                      r="10"
-                      stroke="currentColor"
-                      strokeWidth="4"
-                    />
-                    <path
-                      className="opacity-75"
-                      fill="currentColor"
-                      d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                    />
-                  </svg>
-                  처리 중...
-                </div>
-              ) : (
-                '회원가입'
-              )}
+              {loading ? '처리 중...' : '계정 생성'}
             </button>
+
+            <div className="text-center pt-4 border-t border-zinc-800">
+              <p className="text-zinc-500 text-sm">
+                이미 계정이 있으신가요?{' '}
+                <Link
+                  to="/"
+                  className="text-[#ccff00] hover:underline font-medium transition-all"
+                >
+                  로그인
+                </Link>
+              </p>
+            </div>
           </form>
-
-          {/* 로그인 링크 */}
-          <div className="mt-6 text-center">
-            <p className="text-gray-400 text-sm">
-              이미 계정이 있으신가요?{' '}
-              <Link
-                to="/"
-                className="text-blue-400 hover:text-blue-300 font-medium transition-colors"
-              >
-                로그인
-              </Link>
-            </p>
-          </div>
         </div>
-
-        {/* 푸터 */}
-        <p className="text-center text-gray-600 text-sm mt-6">
-          © 2024 OTT Streaming Service
-        </p>
       </div>
     </div>
   );
