@@ -40,18 +40,18 @@ const VideoList = () => {
         watchHistoryAPI.getHistory(),
       ]);
 
-      if (videosResponse.data.success) {
-        // 백엔드에서 video_id를 id로 매핑
-        const mappedVideos = videosResponse.data.videos.map(v => ({
+      if (videosResponse.data?.success) {
+        // 백엔드에서 video_id를 id로 매핑 (방어 코딩: videos가 undefined일 수 있음)
+        const mappedVideos = (videosResponse.data?.videos || []).map(v => ({
           ...v,
           id: v.video_id || v.id  // video_id를 id로 매핑
         }));
         setVideos(mappedVideos);
       }
 
-      // 시청 이력 설정
-      if (historyResponse.data.success) {
-        const history = historyResponse.data.history || [];
+      // 시청 이력 설정 (방어 코딩)
+      if (historyResponse.data?.success) {
+        const history = historyResponse.data?.history || [];
         setWatchHistory(history);
       }
 

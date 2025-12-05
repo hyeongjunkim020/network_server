@@ -144,6 +144,30 @@ echo "  2. DevTools > Network 탭 열기 (F12)"
 echo "  3. Protocol 열에서 'h3' 확인"
 echo ""
 
+# Chrome 종료 핸들러
+CHROME_PID=""
+cleanup() {
+    echo ""
+    echo "Chrome을 종료합니다..."
+
+    # 프로세스 그룹 전체 종료 (자식 프로세스 포함)
+    if [ -n "$CHROME_PID" ]; then
+        # macOS/Linux: 프로세스 그룹 킬
+        pkill -P "$CHROME_PID" 2>/dev/null
+        kill "$CHROME_PID" 2>/dev/null
+
+        # 프로필 디렉토리로 실행된 모든 Chrome 프로세스 종료
+        pkill -f "$PROFILE_DIR" 2>/dev/null
+
+        wait "$CHROME_PID" 2>/dev/null
+    fi
+
+    echo "종료 완료."
+    exit 0
+}
+
+trap cleanup SIGINT SIGTERM EXIT
+
 # Chrome 실행
 "$CHROME_APP" \
     --user-data-dir="$PROFILE_DIR" \
@@ -154,4 +178,9 @@ echo ""
     --ignore-certificate-errors-spki-list="$SPKI_HASH" \
     "$FRONTEND_URL" &
 
+CHROME_PID=$!
+
 echo "Chrome이 QUIC 테스트 모드로 실행되었습니다."
+echo "종료하려면 Ctrl+C를 누르세요."
+
+wait $CHROME_PID

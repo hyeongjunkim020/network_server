@@ -10,7 +10,7 @@ services:
     container_name: ott-backend
     ports:
       - "${HOST_API_PORT:-3009}:3001"        # HTTP API
-      - "${HOST_QUIC_PORT:-4001}:3002/udp"   # QUIC Streaming
+      # UDP 4001은 quic-gateway가 관리
     volumes:
       - ./data:/data
       - ./public/videos:/public/videos
@@ -19,7 +19,24 @@ services:
       - ./.env:/app/.env:ro             # 설정 파일
     env_file:
       - .env
-    # environment 섹션 제거 - 모든 값이 .env에서 로드됨
+    environment:
+      - QUIC_ALT_SVC_PORT=${HOST_QUIC_PORT:-4001}
+    restart: unless-stopped
+    networks:
+      - ott-network
+
+  quic-gateway:
+    build:
+      context: ./quic-gateway
+      dockerfile: Dockerfile
+    container_name: ott-quic-gateway
+    ports:
+      - "${HOST_QUIC_PORT:-4001}:4001"       # TCP HTTPS (Alt-Svc)
+      - "${HOST_QUIC_PORT:-4001}:4001/udp"   # UDP QUIC 패스스루
+    volumes:
+      - ./certs/quic/local:/certs:ro
+    depends_on:
+      - backend
     restart: unless-stopped
     networks:
       - ott-network

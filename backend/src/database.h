@@ -27,6 +27,7 @@ int db_create_user(const char *username, const char *password);
 // 비디오 관련
 int db_get_video_list(char *result, size_t max_size);
 int db_get_video_info(int video_id, char *result, size_t max_size);
+int db_get_video_file_path(int video_id, char *path, size_t path_size);  // QUIC 호환 스트리밍용
 int db_delete_video(int video_id, char *file_path, size_t path_size, char *thumb_path, size_t thumb_size);
 int db_rename_video(int video_id, const char *new_title);
 

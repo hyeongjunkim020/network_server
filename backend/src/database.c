@@ -592,6 +592,51 @@ int db_get_video_info(int video_id, char *result, size_t max_size) {
 }
 
 /*
+ * 비디오 파일 경로 조회 (QUIC 호환 스트리밍용)
+ * video_id로 파일 경로를 조회하여 HTTP/1.1과 HTTP/3 스트리밍에서 동일하게 사용
+ * 반환값: 0=성공, -1=DB오류 또는 비디오 없음
+ */
+int db_get_video_file_path(int video_id, char *path, size_t path_size) {
+    sqlite3_stmt *stmt;
+    int ret = -1;
+
+    if (!path || path_size == 0 || !g_db_pool || video_id <= 0) return -1;
+
+    const char *sql = "SELECT file_path FROM videos WHERE video_id = ?";
+
+    // DB 풀에서 연결 획득
+    sqlite3 *db = db_pool_acquire(g_db_pool);
+    if (!db) {
+        log_error("DB 연결 획득 실패");
+        return -1;
+    }
+
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        log_error("쿼리 준비 실패: %s", sqlite3_errmsg(db));
+        db_pool_release(g_db_pool, db);
+        return -1;
+    }
+
+    sqlite3_bind_int(stmt, 1, video_id);
+
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        const char *file_path = (const char *)sqlite3_column_text(stmt, 0);
+        if (file_path) {
+            strncpy(path, file_path, path_size - 1);
+            path[path_size - 1] = '\0';
+            ret = 0;
+            log_debug("비디오 %d 파일 경로: %s", video_id, path);
+        }
+    } else {
+        log_warn("비디오 %d를 찾을 수 없음", video_id);
+    }
+
+    sqlite3_finalize(stmt);
+    db_pool_release(g_db_pool, db);
+    return ret;
+}
+
+/*
  * 비디오 삭제 (트랜잭션 + watch_history 정리)
  * 반환값: 0=성공, -1=DB오류, -2=비디오없음, -3=트랜잭션실패
  */

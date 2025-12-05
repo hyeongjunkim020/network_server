@@ -1037,6 +1037,8 @@ int load_env_config(void) {
                 g_config.quic_enabled = (strcmp(value, "true") == 0 || strcmp(value, "1") == 0);
             } else if (strcmp(key, "QUIC_PORT") == 0) {
                 g_config.quic_port = atoi(value);
+            } else if (strcmp(key, "QUIC_ALT_SVC_PORT") == 0) {
+                g_config.quic_alt_svc_port = atoi(value);
             } else if (strcmp(key, "QUIC_CERT_PATH") == 0) {
                 const char *env_cert = getenv("QUIC_CERT_PATH");
                 if (env_cert && env_cert[0]) {
@@ -1108,6 +1110,10 @@ int load_env_config(void) {
     // QUIC 기본값 설정
     if (g_config.quic_enabled && g_config.quic_port == 0) {
         g_config.quic_port = DEFAULT_QUIC_PORT;
+    }
+    // Alt-Svc 포트 기본값: 설정되지 않으면 quic_port 사용 (하위 호환성)
+    if (g_config.quic_enabled && g_config.quic_alt_svc_port == 0) {
+        g_config.quic_alt_svc_port = g_config.quic_port;
     }
 #endif
 

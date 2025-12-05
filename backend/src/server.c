@@ -473,13 +473,19 @@ static int recv_http_request(socket_t client_socket, char **out_buffer, size_t *
 /*
  * Alt-Svc 헤더 추가 (HTTP/3 지원 광고)
  * 브라우저에게 QUIC/HTTP3 사용 가능함을 알림
+ * quic_alt_svc_port가 설정된 경우 외부 포트를 광고 (Docker 포트 매핑 지원)
  */
 void add_alt_svc_header(char *headers, size_t headers_size) {
     if (g_config.quic_enabled && g_config.quic_port > 0) {
+        // Alt-Svc 헤더는 외부 포트를 광고해야 함 (Docker 포트 매핑 시)
+        int alt_svc_port = (g_config.quic_alt_svc_port > 0)
+                         ? g_config.quic_alt_svc_port
+                         : g_config.quic_port;
+
         char alt_svc[128];
         snprintf(alt_svc, sizeof(alt_svc),
                  "Alt-Svc: h3=\":%d\"; ma=86400\r\n",
-                 g_config.quic_port);
+                 alt_svc_port);
 
         size_t current_len = strlen(headers);
         size_t alt_svc_len = strlen(alt_svc);
@@ -993,6 +999,32 @@ PLATFORM_THREAD_RETURN PLATFORM_THREAD_CALL handle_client_secure(void *param) {
             // 보안 API 핸들러 사용
             extern int handle_api_request_secure(socket_t, const char*, const char*, const char*, const char*);
             handle_api_request_secure(client_socket, decoded_path, method, body, buffer);
+        }
+        else if (strncmp(decoded_path, "/stream/", 8) == 0) {
+            // /stream/{video_id} - QUIC 호환 스트리밍 (HTTP/1.1 fallback)
+            int video_id = 0;
+            if (sscanf(decoded_path + 8, "%d", &video_id) == 1 && video_id > 0) {
+                char file_path[512] = {0};
+                extern int db_get_video_file_path(int video_id, char *path, size_t path_size);
+                if (db_get_video_file_path(video_id, file_path, sizeof(file_path)) == 0) {
+                    // file_path는 "public/videos/filename.mp4" 형태
+                    // upload_base는 "/public/videos" 이므로 파일명만 추출
+                    const char *filename = strrchr(file_path, '/');
+                    if (filename) {
+                        filename++;  // '/' 다음 문자로 이동
+                    } else {
+                        filename = file_path;
+                    }
+                    log_info("[Stream] 비디오 %d 스트리밍: %s", video_id, filename);
+                    send_file_response_secure_with_range(client_socket, upload_base, filename, range_header);
+                } else {
+                    log_warn("[Stream] 비디오 %d를 찾을 수 없음", video_id);
+                    send_http_response(client_socket, 404, "text/plain", "Video not found", 15);
+                }
+            } else {
+                log_warn("[Stream] 잘못된 비디오 ID: %s", decoded_path);
+                send_http_response(client_socket, 400, "text/plain", "Invalid video ID", 16);
+            }
         }
         else if (strncmp(decoded_path, "/public/videos/", 15) == 0) {
             const char *file = decoded_path + 15;

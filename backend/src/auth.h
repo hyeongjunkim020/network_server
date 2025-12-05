@@ -93,6 +93,7 @@ typedef struct server_config_s {
     // QUIC/HTTP3 설정
     int quic_enabled;
     int quic_port;
+    int quic_alt_svc_port;      // Alt-Svc 헤더용 외부 포트
     char quic_cert_path[256];
     char quic_key_path[256];
     int quic_enable_0rtt;

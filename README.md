@@ -117,7 +117,7 @@ VITE_API_URL=https://your-server-domain.com
 
 ### 접속 주소
 
-https://hoflix.hibiscus.biz
+https://hoflex.hibiscus.biz
 
 ### 테스트 계정
 
