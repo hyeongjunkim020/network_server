@@ -4,7 +4,6 @@ import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-d
 import { isAuthenticated } from './services/auth';
 import { warmupAltSvc, warmupQuicConnection } from './services/quicWarmup';
 import Login from './components/Login';
-import Register from './components/Register';
 import VideoList from './components/VideoList';
 import VideoPlayer from './components/VideoPlayer';
 import FileManager from './components/FileManager';
@@ -61,18 +60,6 @@ function App() {
               <PageErrorBoundary>
                 <LoginRedirect>
                   <Login />
-                </LoginRedirect>
-              </PageErrorBoundary>
-            }
-          />
-
-          {/* 회원가입 페이지 */}
-          <Route
-            path="/register"
-            element={
-              <PageErrorBoundary>
-                <LoginRedirect>
-                  <Register />
                 </LoginRedirect>
               </PageErrorBoundary>
             }

@@ -572,7 +572,7 @@ const VideoPlayer = () => {
         className="cinema-video"
         src={sourceUrl}
         playsInline
-        crossOrigin="anonymous"
+        crossOrigin="use-credentials"
         onClick={handleVideoClick}
         onError={handleVideoError}
       />
@@ -754,7 +754,7 @@ const VideoPlayer = () => {
         className="preview-probe"
         muted
         preload="auto"
-        crossOrigin="anonymous"
+        crossOrigin="use-credentials"
         style={{ display: 'none' }}
       />
       <canvas ref={previewCanvasRef} style={{ display: 'none' }} />

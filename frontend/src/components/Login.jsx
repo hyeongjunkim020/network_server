@@ -1,6 +1,6 @@
 // HOFLEX 로그인 - Digital Portal
 import { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { login } from '../services/auth';
 
 const Login = () => {
@@ -146,17 +146,6 @@ const Login = () => {
               {isLoading ? '접속 중...' : '로그인'}
             </button>
 
-            <div className="text-center pt-4 border-t border-zinc-800">
-              <p className="text-zinc-500 text-sm">
-                계정이 없으신가요?{' '}
-                <Link
-                  to="/register"
-                  className="text-[#ccff00] hover:underline font-medium transition-all"
-                >
-                  회원가입
-                </Link>
-              </p>
-            </div>
           </form>
         </div>
       </div>
