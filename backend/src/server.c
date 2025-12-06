@@ -809,6 +809,39 @@ int parse_range_header(const char *range_str, http_range_t *range, long file_siz
 }
 
 /*
+ * 비디오 스트리밍 접근 인증 검증
+ * JWT 쿠키를 확인하여 인증된 사용자인지 검증
+ * 반환: 성공 시 0, 실패 시 -1
+ */
+static int validate_video_access(const char *request) {
+    if (!request) return -1;
+
+    // Cookie 헤더 추출
+    char cookie_header[4096] = {0};
+    if (get_header_value(request, "Cookie", cookie_header, sizeof(cookie_header)) != 0) {
+        log_debug("[VideoAuth] 쿠키 헤더 없음");
+        return -1;
+    }
+
+    // JWT 토큰 추출
+    char token[2048] = {0};
+    if (extract_cookie_value(cookie_header, "jwt", token, sizeof(token)) != 0) {
+        log_debug("[VideoAuth] JWT 쿠키 없음");
+        return -1;
+    }
+
+    // JWT 토큰 검증
+    jwt_token_t decoded;
+    if (validate_jwt_token(token, &decoded) != 0) {
+        log_debug("[VideoAuth] JWT 토큰 유효하지 않음");
+        return -1;
+    }
+
+    log_debug("[VideoAuth] 인증 성공 - user_id: %d", decoded.user_id);
+    return 0;  // 인증 성공
+}
+
+/*
  * 경로 검증과 Range 지원을 포함한 파일 전송
  */
 int send_file_response_secure_with_range(socket_t client_socket, const char *base_dir,
@@ -1002,6 +1035,14 @@ PLATFORM_THREAD_RETURN PLATFORM_THREAD_CALL handle_client_secure(void *param) {
         }
         else if (strncmp(decoded_path, "/stream/", 8) == 0) {
             // /stream/{video_id} - QUIC 호환 스트리밍 (HTTP/1.1 fallback)
+            // 🔒 비디오 접근 인증 검증
+            if (validate_video_access(buffer) != 0) {
+                log_warn("[Stream] 인증되지 않은 비디오 접근 시도: %s", decoded_path);
+                send_http_response(client_socket, 401, "application/json",
+                    "{\"success\":false,\"message\":\"인증 필요\"}", 43);
+                goto cleanup;
+            }
+
             int video_id = 0;
             if (sscanf(decoded_path + 8, "%d", &video_id) == 1 && video_id > 0) {
                 char file_path[512] = {0};
@@ -1027,6 +1068,14 @@ PLATFORM_THREAD_RETURN PLATFORM_THREAD_CALL handle_client_secure(void *param) {
             }
         }
         else if (strncmp(decoded_path, "/public/videos/", 15) == 0) {
+            // 🔒 비디오 접근 인증 검증
+            if (validate_video_access(buffer) != 0) {
+                log_warn("[Video] 인증되지 않은 비디오 접근 시도: %s", decoded_path);
+                send_http_response(client_socket, 401, "application/json",
+                    "{\"success\":false,\"message\":\"인증 필요\"}", 43);
+                goto cleanup;
+            }
+
             const char *file = decoded_path + 15;
             send_file_response_secure_with_range(client_socket, upload_base, file, range_header);
         }
@@ -1047,6 +1096,7 @@ PLATFORM_THREAD_RETURN PLATFORM_THREAD_CALL handle_client_secure(void *param) {
         send_http_response(client_socket, 400, "text/plain", "Bad Request", 11);
     }
 
+cleanup:
     free(buffer);
     platform_socket_close(client_socket);
     log_debug("[Thread %lu] 클라이언트 연결 종료", thread_id);

@@ -785,10 +785,10 @@ int verify_csrf_token(const char *cookie_token, const char *header_token) {
 void add_jwt_cookie_header(char *response, size_t response_size, const char *token, int max_age) {
     char cookie_header[1024];
 
-    // 개발 환경에서는 Secure 생략 (localhost용)
-    // 프로덕션에서는 HTTPS 필수이므로 Secure 추가
+    // 프로덕션 환경: HTTPS 필수이므로 Secure 플래그 추가
+    // Secure 플래그: HTTPS 연결에서만 쿠키 전송 (MITM 공격 방지)
     snprintf(cookie_header, sizeof(cookie_header),
-        "Set-Cookie: jwt=%s; HttpOnly; SameSite=Strict; Path=/; Max-Age=%d\r\n",
+        "Set-Cookie: jwt=%s; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=%d\r\n",
         token, max_age);
 
     strncat(response, cookie_header, response_size - strlen(response) - 1);
