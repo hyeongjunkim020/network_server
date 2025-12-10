@@ -31,15 +31,12 @@ const VideoList = () => {
 
   // 비디오 목록 로드
   const loadVideos = async () => {
+    setLoading(true);
+    setError('');
+
+    // 영상 목록 로드 (필수)
     try {
-      setLoading(true);
-
-      // 비디오 목록, 시청 이력, 이어보기 목록 병렬 로드
-      const [videosResponse, historyResponse] = await Promise.all([
-        videoAPI.getVideos(),
-        watchHistoryAPI.getHistory(),
-      ]);
-
+      const videosResponse = await videoAPI.getVideos();
       if (videosResponse.data?.success) {
         // 백엔드에서 video_id를 id로 매핑 (방어 코딩: videos가 undefined일 수 있음)
         const mappedVideos = (videosResponse.data?.videos || []).map(v => ({
@@ -48,19 +45,24 @@ const VideoList = () => {
         }));
         setVideos(mappedVideos);
       }
+    } catch (err) {
+      console.error('영상 목록 로드 오류:', err);
+      setError('영상 목록을 불러올 수 없습니다');
+    }
 
-      // 시청 이력 설정 (방어 코딩)
+    // 시청 기록 로드 (선택적 - 실패해도 영상은 표시)
+    try {
+      const historyResponse = await watchHistoryAPI.getHistory();
       if (historyResponse.data?.success) {
         const history = historyResponse.data?.history || [];
         setWatchHistory(history);
       }
-
-      setLoading(false);
     } catch (err) {
-      console.error('영상 로딩 오류:', err);
-      setError('서버에 연결할 수 없습니다');
-      setLoading(false);
+      console.error('시청 기록 로드 오류:', err);
+      // 시청 기록 실패해도 영상 목록은 표시됨
     }
+
+    setLoading(false);
   };
 
   // 비디오 재생

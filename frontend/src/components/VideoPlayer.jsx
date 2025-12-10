@@ -116,6 +116,7 @@ const VideoPlayer = () => {
   const stallTimeoutRef = useRef(null);  // 스트림 끊김 재연결 타이머
   const reconnectCountRef = useRef(0);   // QUIC 재연결 횟수
   const savedPositionRef = useRef(0);    // 에러 발생 전 위치 저장 (연속 에러 시 복원용)
+  const hasPlayedRef = useRef(false);    // 한 번이라도 재생된 적 있는지 (초기 버퍼링 구분용)
 
   const [video, setVideo] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -533,6 +534,12 @@ const VideoPlayer = () => {
     // 이미 재연결 중이면 무시
     if (isReconnecting) return;
 
+    // 아직 한 번도 재생된 적 없으면 무시 (초기 버퍼링)
+    if (!hasPlayedRef.current) {
+      console.log('[QUIC] 초기 로드 중, stall 무시');
+      return;
+    }
+
     // 현재 위치 (0이면 저장된 위치 사용 - 연속 에러 대비)
     const currentPos = videoRef.current.currentTime > 0
       ? videoRef.current.currentTime
@@ -577,8 +584,21 @@ const VideoPlayer = () => {
       videoRef.current.src = newUrl;
       videoRef.current.load();
 
+      // 5초 타임아웃: canplay 안 오면 재시도 (stalled 이벤트 유도)
+      const connectionTimeout = setTimeout(() => {
+        console.warn(`[QUIC] canplay 타임아웃 (5초), 재연결 유도 (${reconnectCountRef.current}/${MAX_RECONNECT_ATTEMPTS})`);
+        setIsReconnecting(false);
+        // src 변경으로 stalled 이벤트 유도 → handleStreamStall 다시 호출됨
+        const retryUrl = `${sourceUrl}${sourceUrl.includes('?') ? '&' : '?'}_t=${Date.now()}`;
+        if (videoRef.current) {
+          videoRef.current.src = retryUrl;
+          videoRef.current.load();
+        }
+      }, 5000);
+
       // canplay 이벤트에서 위치 복원 및 재생
       const handleCanPlay = () => {
+        clearTimeout(connectionTimeout);
         if (videoRef.current) {
           videoRef.current.currentTime = currentPos;
           if (wasPlaying) {
@@ -592,12 +612,23 @@ const VideoPlayer = () => {
           }, 5000);
         }
       };
+
+      // error 리스너 추가 (연결 실패 시 무한 대기 방지)
+      const handleError = () => {
+        clearTimeout(connectionTimeout);
+        setIsReconnecting(false);
+        // handleVideoError가 처리하도록 함
+      };
+
       videoRef.current.addEventListener('canplay', handleCanPlay, { once: true });
+      videoRef.current.addEventListener('error', handleError, { once: true });
     }, STALL_TIMEOUT);
   }, [forceTcp, useQuic, sourceUrl, isReconnecting]);
 
   // 스트림 재생 성공 시 재연결 카운터 리셋
   const handlePlaying = useCallback(() => {
+    // 한 번이라도 재생되면 표시 (초기 버퍼링 구분용)
+    hasPlayedRef.current = true;
     // 정상 재생 중이면 stall 타이머 클리어
     if (stallTimeoutRef.current) {
       clearTimeout(stallTimeoutRef.current);
