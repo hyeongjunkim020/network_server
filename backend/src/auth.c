@@ -780,15 +780,18 @@ int verify_csrf_token(const char *cookie_token, const char *header_token) {
 
 /*
  * Set-Cookie 헤더로 JWT 쿠키 설정
- * HttpOnly, Secure, SameSite=Strict 속성 포함
+ * HttpOnly, Secure, SameSite=None 속성 포함
+ * Domain=.hibiscus.biz로 모든 서브도메인에서 쿠키 공유 (QUIC 스트리밍 지원)
  */
 void add_jwt_cookie_header(char *response, size_t response_size, const char *token, int max_age) {
     char cookie_header[1024];
 
     // 프로덕션 환경: HTTPS 필수이므로 Secure 플래그 추가
     // Secure 플래그: HTTPS 연결에서만 쿠키 전송 (MITM 공격 방지)
+    // SameSite=None + Secure: 크로스 사이트(서브도메인 간) 쿠키 전송 허용
+    // Domain=.hibiscus.biz: streamingapi, quicstreamingapi 등 모든 서브도메인에서 쿠키 공유
     snprintf(cookie_header, sizeof(cookie_header),
-        "Set-Cookie: jwt=%s; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=%d\r\n",
+        "Set-Cookie: jwt=%s; HttpOnly; Secure; SameSite=None; Domain=.hibiscus.biz; Path=/; Max-Age=%d\r\n",
         token, max_age);
 
     strncat(response, cookie_header, response_size - strlen(response) - 1);
@@ -797,12 +800,13 @@ void add_jwt_cookie_header(char *response, size_t response_size, const char *tok
 /*
  * Set-Cookie 헤더로 CSRF 토큰 쿠키 설정
  * JavaScript에서 읽을 수 있도록 HttpOnly 미포함
+ * Domain=.hibiscus.biz로 모든 서브도메인에서 쿠키 공유
  */
 void add_csrf_cookie_header(char *response, size_t response_size, const char *token, int max_age) {
     char cookie_header[512];
 
     snprintf(cookie_header, sizeof(cookie_header),
-        "Set-Cookie: csrf_token=%s; SameSite=Strict; Path=/; Max-Age=%d\r\n",
+        "Set-Cookie: csrf_token=%s; Secure; SameSite=None; Domain=.hibiscus.biz; Path=/; Max-Age=%d\r\n",
         token, max_age);
 
     strncat(response, cookie_header, response_size - strlen(response) - 1);
@@ -810,11 +814,12 @@ void add_csrf_cookie_header(char *response, size_t response_size, const char *to
 
 /*
  * 쿠키 삭제용 Set-Cookie 헤더 추가 (로그아웃 시)
+ * Domain=.hibiscus.biz로 모든 서브도메인에서 쿠키 삭제
  */
 void add_clear_cookies_header(char *response, size_t response_size) {
     const char *clear_headers =
-        "Set-Cookie: jwt=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0\r\n"
-        "Set-Cookie: csrf_token=; SameSite=Strict; Path=/; Max-Age=0\r\n";
+        "Set-Cookie: jwt=; HttpOnly; Secure; SameSite=None; Domain=.hibiscus.biz; Path=/; Max-Age=0\r\n"
+        "Set-Cookie: csrf_token=; Secure; SameSite=None; Domain=.hibiscus.biz; Path=/; Max-Age=0\r\n";
 
     strncat(response, clear_headers, response_size - strlen(response) - 1);
 }

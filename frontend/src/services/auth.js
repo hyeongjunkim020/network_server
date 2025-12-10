@@ -1,5 +1,6 @@
 // 인증 서비스 - HttpOnly Cookie 기반 JWT 인증
 import axiosClient from './axiosClient';
+import { stopQuicKeepalive } from './quicWarmup';
 
 // 로그인
 export const login = async (username, password) => {
@@ -20,7 +21,10 @@ export const login = async (username, password) => {
 
       // CSRF 토큰 저장 (일반 쿠키 또는 응답 본문에서)
       if (data.csrfToken) {
+        console.log('[DEBUG] Login response csrfToken:', data.csrfToken);
         sessionStorage.setItem('csrfToken', data.csrfToken);
+        console.log('[DEBUG] Stored csrfToken in sessionStorage:', sessionStorage.getItem('csrfToken'));
+        console.log('[DEBUG] Current cookies after login:', document.cookie);
       }
 
       // 세션 만료 시간 저장 (서버 설정: 24시간)
@@ -42,6 +46,9 @@ export const login = async (username, password) => {
 
 // 로그아웃
 export const logout = async () => {
+  // QUIC Keepalive 중지
+  stopQuicKeepalive();
+
   try {
     // 서버에 로그아웃 요청 (쿠키 삭제를 위해)
     await axiosClient.post('/api/logout');

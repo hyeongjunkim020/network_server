@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { login } from '../services/auth';
+import { warmupAltSvc, startQuicKeepalive } from '../services/quicWarmup';
 
 const Login = () => {
   const navigate = useNavigate();
@@ -42,6 +43,10 @@ const Login = () => {
     const result = await login(formData.username, formData.password);
 
     if (result.success) {
+      // QUIC 워밍업: Alt-Svc 캐싱 + Keepalive 시작
+      await warmupAltSvc();
+      startQuicKeepalive();
+
       // 로그인 성공 시 비디오 목록 페이지로 이동
       navigate('/videos');
     } else {

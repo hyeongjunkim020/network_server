@@ -89,3 +89,7 @@ scripts/deploy-frontend.sh
 # 버전 파일 (배포 시 자동 생성)
 .backend-version
 .frontend-version
+.quic-gateway-version
+
+# QUIC 게이트웨이 배포 스크립트 (서버별 설정 포함)
+scripts/deploy-quic-gateway.sh

@@ -169,31 +169,6 @@ const VideoList = () => {
             {formatDuration(video.duration)}
           </div>
 
-          {/* Admin Controls */}
-          {isAdmin && (
-            <div className="absolute top-1 left-1 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-              <button
-                className="w-6 h-6 bg-[#ccff00] text-black flex items-center justify-center hover:bg-white transition-colors text-xs"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  renameVideo(video.id, video.title);
-                }}
-                title="영상 이름 변경"
-              >
-                ✏️
-              </button>
-              <button
-                className="w-6 h-6 bg-red-600 text-white flex items-center justify-center hover:bg-red-700 transition-colors text-sm font-bold"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  deleteVideo(video.id, video.title);
-                }}
-                title="영상 삭제"
-              >
-                ×
-              </button>
-            </div>
-          )}
         </div>
 
         {/* Card Content - Compact */}
@@ -329,7 +304,7 @@ const VideoList = () => {
         <div className="max-w-[1800px] mx-auto">
           <div className="mb-12">
             <h2 className="font-daegu text-4xl md:text-5xl font-black text-white tracking-tighter mb-3 leading-none">
-              인기 추천 영화
+              영화 리뷰 영상
             </h2>
             <div className="h-1.5 w-24 bg-[#ccff00] shadow-[0_0_20px_rgba(204,255,0,0.5)]"></div>
           </div>

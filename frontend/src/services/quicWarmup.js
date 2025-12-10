@@ -1,37 +1,13 @@
 /**
  * QUIC 연결 워밍업 서비스
  * - Alt-Svc 헤더 캐싱 (HTTP/1.1 API 호출)
- * - QUIC /health 핑 (연결 확립 + 0-RTT 데이터 캐싱)
+ * - Keepalive로 QUIC 연결 유지 (3분 주기)
  */
 import CONFIG from '../config';
 
-// 워밍업 상태 관리
-let warmupAttempted = false;
-let warmupSuccessful = false;
-let warmupListeners = [];
-
-/**
- * 워밍업 상태 구독
- * @param {Function} callback - 워밍업 완료 시 호출될 콜백
- * @returns {Function} 구독 해제 함수
- */
-export const subscribeWarmup = (callback) => {
-  warmupListeners.push(callback);
-  // 이미 완료된 경우 즉시 호출
-  if (warmupAttempted) {
-    callback(warmupSuccessful);
-  }
-  return () => {
-    warmupListeners = warmupListeners.filter((cb) => cb !== callback);
-  };
-};
-
-/**
- * 워밍업 결과 브로드캐스트
- */
-const notifyListeners = (success) => {
-  warmupListeners.forEach((cb) => cb(success));
-};
+// Keepalive 상태 관리
+let keepaliveInterval = null;
+const KEEPALIVE_INTERVAL_MS = 3 * 60 * 1000; // 3분
 
 /**
  * Alt-Svc 워밍업 (HTTP/1.1 API 호출로 Alt-Svc 헤더 캐싱)
@@ -43,7 +19,6 @@ export const warmupAltSvc = async () => {
   }
 
   try {
-    // GET 요청으로 Alt-Svc 헤더 캐싱 (HEAD는 백엔드 미지원)
     const response = await fetch(`${CONFIG.API_BASE_URL}/api/videos`, {
       method: 'GET',
       credentials: 'include',
@@ -52,73 +27,65 @@ export const warmupAltSvc = async () => {
     // Alt-Svc 헤더 확인 (디버깅용)
     const altSvc = response.headers.get('Alt-Svc');
     if (altSvc) {
-      console.log('[Alt-Svc] 캐시됨:', altSvc);
+      console.debug('[QUIC] Alt-Svc 캐시됨:', altSvc);
       return true;
     }
   } catch (error) {
-    console.warn('[Alt-Svc Warmup] 실패:', error.message);
+    // 조용히 실패 처리 - TCP 폴백 가능
+    console.debug('[QUIC] Alt-Svc 워밍업 실패 (무시됨)');
   }
   return false;
 };
 
 /**
- * QUIC 서버 /health 핑
- * - fetch API 사용 (브라우저가 Alt-Svc 캐시 기반으로 QUIC 시도)
- * - 타임아웃 3초
- * @returns {Promise<boolean>} QUIC 연결 성공 여부
+ * QUIC Keepalive 시작 (3분 주기로 Alt-Svc 갱신)
+ * 로그인 성공 시 또는 이미 로그인된 상태로 앱 로드 시 호출
  */
-export const warmupQuicConnection = async () => {
-  if (!CONFIG.QUIC_URL || warmupAttempted) {
-    return warmupSuccessful;
+export const startQuicKeepalive = () => {
+  if (!CONFIG.QUIC_URL) {
+    return;
   }
 
-  warmupAttempted = true;
-
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 3000);
-
-    const response = await fetch(`${CONFIG.QUIC_URL}/health`, {
-      method: 'GET',
-      signal: controller.signal,
-      // credentials 생략 - health는 인증 불필요
-    });
-
-    clearTimeout(timeoutId);
-
-    if (response.ok) {
-      const data = await response.json();
-      warmupSuccessful = data.protocol === 'h3';
-      console.log('[QUIC Warmup] 성공:', data);
-    }
-  } catch (error) {
-    if (error.name === 'AbortError') {
-      console.warn('[QUIC Warmup] 타임아웃 (3초 초과)');
-    } else {
-      console.warn('[QUIC Warmup] 실패 (TCP 폴백 가능):', error.message);
-    }
-    warmupSuccessful = false;
+  // 이미 실행 중이면 중복 방지
+  if (keepaliveInterval) {
+    return;
   }
 
-  notifyListeners(warmupSuccessful);
-  return warmupSuccessful;
+  console.debug('[QUIC] Keepalive 시작 (3분 주기)');
+
+  keepaliveInterval = setInterval(async () => {
+    try {
+      const response = await fetch(`${CONFIG.API_BASE_URL}/api/videos`, {
+        method: 'GET',
+        credentials: 'include',
+      });
+
+      if (response.ok) {
+        console.debug('[QUIC] Keepalive 성공');
+      }
+    } catch {
+      // 조용히 실패 처리
+      console.debug('[QUIC] Keepalive 실패 (무시됨)');
+    }
+  }, KEEPALIVE_INTERVAL_MS);
 };
 
 /**
- * 워밍업 상태 조회
- * @returns {Object} 워밍업 상태 정보
+ * QUIC Keepalive 중지
+ * 로그아웃 시 또는 앱 언마운트 시 호출
  */
-export const getWarmupStatus = () => ({
-  attempted: warmupAttempted,
-  successful: warmupSuccessful,
-  quicAvailable: !!CONFIG.QUIC_URL,
-});
+export const stopQuicKeepalive = () => {
+  if (keepaliveInterval) {
+    console.debug('[QUIC] Keepalive 중지');
+    clearInterval(keepaliveInterval);
+    keepaliveInterval = null;
+  }
+};
 
 /**
- * 워밍업 상태 초기화 (테스트용)
+ * Keepalive 상태 조회
+ * @returns {boolean} Keepalive 실행 중 여부
  */
-export const resetWarmupState = () => {
-  warmupAttempted = false;
-  warmupSuccessful = false;
-  warmupListeners = [];
+export const isKeepaliveRunning = () => {
+  return keepaliveInterval !== null;
 };

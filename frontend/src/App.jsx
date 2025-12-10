@@ -2,7 +2,7 @@
 import { useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { isAuthenticated } from './services/auth';
-import { warmupAltSvc, warmupQuicConnection } from './services/quicWarmup';
+import { warmupAltSvc, startQuicKeepalive, stopQuicKeepalive } from './services/quicWarmup';
 import Login from './components/Login';
 import VideoList from './components/VideoList';
 import VideoPlayer from './components/VideoPlayer';
@@ -36,17 +36,16 @@ const LoginRedirect = ({ children }) => {
 };
 
 function App() {
-  // QUIC 워밍업: 앱 마운트 시 한 번 실행
+  // QUIC 워밍업: 이미 로그인된 상태로 앱 로드 시 Alt-Svc 캐싱 + Keepalive 시작
   useEffect(() => {
-    const initQuicWarmup = async () => {
-      // 1단계: HTTP/1.1 API로 Alt-Svc 헤더 캐싱
-      await warmupAltSvc();
+    if (isAuthenticated()) {
+      warmupAltSvc();
+      startQuicKeepalive();
+    }
 
-      // 2단계: QUIC /health 핑으로 연결 확립
-      await warmupQuicConnection();
+    return () => {
+      stopQuicKeepalive();
     };
-
-    initQuicWarmup();
   }, []);
 
   return (
