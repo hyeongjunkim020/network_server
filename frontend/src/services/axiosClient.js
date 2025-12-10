@@ -25,21 +25,13 @@ function getCsrfToken() {
   return match ? match[1] : null;
 }
 
-// 요청 인터셉터 - CSRF 토큰 추가 + 디버깅
+// 요청 인터셉터 - CSRF 토큰 추가
 axiosClient.interceptors.request.use(
   (config) => {
     const csrfToken = getCsrfToken();
-
-    // DEBUG: CSRF 토큰 디버깅
-    console.log('[DEBUG] CSRF Token from sessionStorage:', sessionStorage.getItem('csrfToken'));
-    console.log('[DEBUG] All cookies:', document.cookie);
-    console.log('[DEBUG] getCsrfToken() result:', csrfToken);
-
     if (csrfToken) {
       config.headers['X-CSRF-Token'] = csrfToken;
     }
-    console.log('[DEBUG] Request URL:', config.url);
-    console.log('[DEBUG] X-CSRF-Token header:', config.headers['X-CSRF-Token']);
     return config;
   },
   (error) => Promise.reject(error)

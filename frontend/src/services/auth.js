@@ -21,10 +21,7 @@ export const login = async (username, password) => {
 
       // CSRF 토큰 저장 (일반 쿠키 또는 응답 본문에서)
       if (data.csrfToken) {
-        console.log('[DEBUG] Login response csrfToken:', data.csrfToken);
         sessionStorage.setItem('csrfToken', data.csrfToken);
-        console.log('[DEBUG] Stored csrfToken in sessionStorage:', sessionStorage.getItem('csrfToken'));
-        console.log('[DEBUG] Current cookies after login:', document.cookie);
       }
 
       // 세션 만료 시간 저장 (서버 설정: 24시간)
