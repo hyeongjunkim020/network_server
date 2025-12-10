@@ -175,7 +175,7 @@ const VideoList = () => {
 
         {/* Card Content - Compact */}
         <div className="p-2 space-y-1">
-          <h3 className="text-white font-medium text-sm tracking-tight line-clamp-2 transition-colors duration-300 group-hover:text-[#ccff00]">
+          <h3 className="text-white font-medium text-sm tracking-tight line-clamp-2 transition-colors duration-300 group-hover:text-[#ccff00] font-sans">
             {video.title}
           </h3>
 

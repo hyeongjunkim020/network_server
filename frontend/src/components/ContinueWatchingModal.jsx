@@ -90,7 +90,7 @@ const ContinueWatchingModal = ({ position, duration, onContinue, onStartOver, on
             onClick={onClose}
             className="w-full mt-4 text-zinc-500 hover:text-zinc-300 text-xs py-2 transition-colors uppercase tracking-wider font-bold"
           >
-            취소
+            뒤로가기
           </button>
         )}
       </div>

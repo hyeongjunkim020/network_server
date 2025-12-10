@@ -524,7 +524,7 @@ const VideoPlayer = () => {
 
   const handleModalClose = () => {
     setShowContinueModal(false);
-    setUserChoice('start-over');
+    navigate('/videos');
   };
 
   // QUIC 스트림 끊김 시 즉시 재연결 (같은 위치에서)
