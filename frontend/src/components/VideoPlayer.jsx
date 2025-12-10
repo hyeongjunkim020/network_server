@@ -893,11 +893,21 @@ const VideoPlayer = () => {
                       <button
                         className={`protocol-option ${!forceTcp && useQuic ? 'active' : ''}`}
                         onClick={() => {
+                          const currentPos = videoRef.current?.currentTime || 0;
+                          const wasPlaying = !videoRef.current?.paused;
                           setForceTcp(false);
                           setUseQuic(true);
                           setShowProtocolToggle(false);
                           setQuicRetryCount(0);
                           videoRef.current?.load();
+                          // 위치 복원 및 자동 재생
+                          const restorePlayback = () => {
+                            if (videoRef.current) {
+                              videoRef.current.currentTime = currentPos;
+                              if (wasPlaying) videoRef.current.play();
+                            }
+                          };
+                          videoRef.current?.addEventListener('loadedmetadata', restorePlayback, { once: true });
                         }}
                       >
                         <span className="protocol-badge quic">QUIC/H3</span>
@@ -906,10 +916,20 @@ const VideoPlayer = () => {
                       <button
                         className={`protocol-option ${forceTcp ? 'active' : ''}`}
                         onClick={() => {
+                          const currentPos = videoRef.current?.currentTime || 0;
+                          const wasPlaying = !videoRef.current?.paused;
                           setForceTcp(true);
                           setUseQuic(false);
                           setShowProtocolToggle(false);
                           videoRef.current?.load();
+                          // 위치 복원 및 자동 재생
+                          const restorePlayback = () => {
+                            if (videoRef.current) {
+                              videoRef.current.currentTime = currentPos;
+                              if (wasPlaying) videoRef.current.play();
+                            }
+                          };
+                          videoRef.current?.addEventListener('loadedmetadata', restorePlayback, { once: true });
                         }}
                       >
                         <span className="protocol-badge tcp">TCP</span>

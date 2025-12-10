@@ -19,10 +19,16 @@ export const warmupAltSvc = async () => {
   }
 
   try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000); // 5초 타임아웃
+
     const response = await fetch(`${CONFIG.API_BASE_URL}/api/videos`, {
       method: 'GET',
       credentials: 'include',
+      signal: controller.signal,
     });
+
+    clearTimeout(timeoutId);
 
     // Alt-Svc 헤더 확인 (디버깅용)
     const altSvc = response.headers.get('Alt-Svc');
@@ -55,10 +61,16 @@ export const startQuicKeepalive = () => {
 
   keepaliveInterval = setInterval(async () => {
     try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 5000); // 5초 타임아웃
+
       const response = await fetch(`${CONFIG.API_BASE_URL}/api/videos`, {
         method: 'GET',
         credentials: 'include',
+        signal: controller.signal,
       });
+
+      clearTimeout(timeoutId);
 
       if (response.ok) {
         console.debug('[QUIC] Keepalive 성공');
