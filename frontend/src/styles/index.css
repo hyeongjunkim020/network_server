@@ -6,7 +6,7 @@
 /* HOFLEX Custom Font - Daegu Bukseongro */
 @font-face {
   font-family: 'Daegu Bukseongro';
-  src: url('/font/대구북성로 Extrabold.ttf') format('truetype');
+  src: url('/fonts/대구북성로 Extrabold.ttf') format('truetype');
   font-weight: 800;
   font-style: normal;
   font-display: swap;

@@ -115,6 +115,7 @@ const Login = () => {
                 minLength={3}
                 placeholder="사용자 아이디"
                 disabled={isLoading}
+                autoComplete="off"
                 className="input-neon w-full text-lg"
               />
             </div>
@@ -133,6 +134,7 @@ const Login = () => {
                 minLength={6}
                 placeholder="••••••••"
                 disabled={isLoading}
+                autoComplete="off"
                 className="input-neon w-full text-lg"
               />
             </div>
