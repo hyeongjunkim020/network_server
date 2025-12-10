@@ -113,6 +113,9 @@ const VideoPlayer = () => {
   const previewBusyRef = useRef(false);
   const previewTargetRef = useRef(null);
   const seekDebounceRef = useRef(null);  // 시킹 debounce 타이머
+  const stallTimeoutRef = useRef(null);  // 스트림 끊김 재연결 타이머
+  const reconnectCountRef = useRef(0);   // QUIC 재연결 횟수
+  const savedPositionRef = useRef(0);    // 에러 발생 전 위치 저장 (연속 에러 시 복원용)
 
   const [video, setVideo] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -135,7 +138,10 @@ const VideoPlayer = () => {
   const [quicRetryCount, setQuicRetryCount] = useState(0);
   const [forceTcp, setForceTcp] = useState(false); // 순수 TCP 모드 강제
   const [showProtocolToggle, setShowProtocolToggle] = useState(false); // 프로토콜 토글 UI 표시
+  const [isReconnecting, setIsReconnecting] = useState(false); // 재연결 중 상태
   const MAX_QUIC_RETRIES = 2;
+  const MAX_RECONNECT_ATTEMPTS = 3; // 스트림 끊김 시 재연결 최대 시도 횟수
+  const STALL_TIMEOUT = 2000; // 2초간 버퍼링 시 재연결 시도
 
   // QUIC 우선 시도, 실패 시 TCP 폴백
   const getStreamUrl = () => {
@@ -220,7 +226,14 @@ const VideoPlayer = () => {
     const videoEl = videoRef.current;
     if (!videoEl) return;
 
-    const updateTime = () => setCurrentTime(videoEl.currentTime || 0);
+    const updateTime = () => {
+      const time = videoEl.currentTime || 0;
+      setCurrentTime(time);
+      // 에러 대비 위치 저장 (0이 아닐 때만 - 연속 에러 시 복원용)
+      if (time > 0) {
+        savedPositionRef.current = time;
+      }
+    };
     const updateDuration = () => setDuration(videoEl.duration || 0);
     const onPlay = () => setIsPlaying(true);
     const onPause = () => setIsPlaying(false);
@@ -513,8 +526,87 @@ const VideoPlayer = () => {
     setUserChoice('start-over');
   };
 
-  // QUIC 스트리밍 실패 시 재시도 후 TCP로 폴백
-  const handleVideoError = (e) => {
+  // QUIC 스트림 끊김 시 즉시 재연결 (같은 위치에서)
+  const handleStreamStall = useCallback(() => {
+    if (!videoRef.current || forceTcp || !useQuic) return;
+
+    // 이미 재연결 중이면 무시
+    if (isReconnecting) return;
+
+    // 현재 위치 (0이면 저장된 위치 사용 - 연속 에러 대비)
+    const currentPos = videoRef.current.currentTime > 0
+      ? videoRef.current.currentTime
+      : savedPositionRef.current;
+    const wasPlaying = !videoRef.current.paused;
+
+    // 이전 타이머 클리어
+    if (stallTimeoutRef.current) {
+      clearTimeout(stallTimeoutRef.current);
+    }
+
+    // 2초 대기 후 재연결 (일시적 버퍼링과 구분)
+    stallTimeoutRef.current = setTimeout(() => {
+      // 여전히 버퍼링 중인지 확인
+      if (!videoRef.current) return;
+
+      const buffered = videoRef.current.buffered;
+      const hasEnoughBuffer = buffered.length > 0 &&
+        buffered.end(buffered.length - 1) > currentPos + 1;
+
+      // 버퍼가 충분하면 재연결 불필요
+      if (hasEnoughBuffer) {
+        console.log('[QUIC] 버퍼 충분, 재연결 불필요');
+        return;
+      }
+
+      // 재연결 횟수 체크
+      if (reconnectCountRef.current >= MAX_RECONNECT_ATTEMPTS) {
+        console.warn('[QUIC] 최대 재연결 시도 초과, TCP로 폴백');
+        setUseQuic(false);
+        reconnectCountRef.current = 0;
+        return;
+      }
+
+      reconnectCountRef.current += 1;
+      console.log(`[QUIC] 스트림 끊김, 재연결 시도 ${reconnectCountRef.current}/${MAX_RECONNECT_ATTEMPTS} (위치: ${currentPos.toFixed(1)}s)`);
+
+      setIsReconnecting(true);
+
+      // 새 QUIC 연결 강제 (캐시 버스터로 브라우저가 새 연결 열도록)
+      const newUrl = `${sourceUrl}${sourceUrl.includes('?') ? '&' : '?'}_t=${Date.now()}`;
+      videoRef.current.src = newUrl;
+      videoRef.current.load();
+
+      // canplay 이벤트에서 위치 복원 및 재생
+      const handleCanPlay = () => {
+        if (videoRef.current) {
+          videoRef.current.currentTime = currentPos;
+          if (wasPlaying) {
+            videoRef.current.play().catch(() => {});
+          }
+          setIsReconnecting(false);
+          console.log(`[QUIC] 스트림 재연결 성공, 위치: ${currentPos.toFixed(1)}s`);
+          // 재연결 성공 시 카운터 리셋 (5초 후)
+          setTimeout(() => {
+            reconnectCountRef.current = 0;
+          }, 5000);
+        }
+      };
+      videoRef.current.addEventListener('canplay', handleCanPlay, { once: true });
+    }, STALL_TIMEOUT);
+  }, [forceTcp, useQuic, sourceUrl, isReconnecting]);
+
+  // 스트림 재생 성공 시 재연결 카운터 리셋
+  const handlePlaying = useCallback(() => {
+    // 정상 재생 중이면 stall 타이머 클리어
+    if (stallTimeoutRef.current) {
+      clearTimeout(stallTimeoutRef.current);
+      stallTimeoutRef.current = null;
+    }
+  }, []);
+
+  // QUIC 스트리밍 실패 시 재시도 후 TCP로 폴백 (위치 복원 포함)
+  const handleVideoError = useCallback((e) => {
     // 순수 TCP 모드: 폴백 없이 에러 표시
     if (forceTcp) {
       console.error('[VideoPlayer] TCP 모드 비디오 로드 실패:', e);
@@ -524,22 +616,70 @@ const VideoPlayer = () => {
 
     if (useQuic && CONFIG.QUIC_URL) {
       if (quicRetryCount < MAX_QUIC_RETRIES) {
-        console.warn(`[VideoPlayer] QUIC 재시도 ${quicRetryCount + 1}/${MAX_QUIC_RETRIES}`);
+        // 현재 위치 (0이면 저장된 위치 사용 - 연속 에러 대비)
+        const currentPos = videoRef.current?.currentTime > 0
+          ? videoRef.current.currentTime
+          : savedPositionRef.current;
+        const wasPlaying = videoRef.current && !videoRef.current.paused;
+
+        console.warn(`[VideoPlayer] QUIC 재시도 ${quicRetryCount + 1}/${MAX_QUIC_RETRIES} (위치: ${currentPos.toFixed(1)}s)`);
         setQuicRetryCount(prev => prev + 1);
-        // 비디오 리로드
+        setIsReconnecting(true);
+
+        // 새 QUIC 연결 강제 (캐시 버스터로 브라우저가 새 연결 열도록)
         if (videoRef.current) {
+          const newUrl = `${sourceUrl}${sourceUrl.includes('?') ? '&' : '?'}_t=${Date.now()}`;
+          videoRef.current.src = newUrl;
           videoRef.current.load();
+
+          // canplay 이벤트에서 위치 복원 및 재생 (loadedmetadata보다 안정적)
+          const handleCanPlay = () => {
+            if (videoRef.current) {
+              videoRef.current.currentTime = currentPos;
+              if (wasPlaying) {
+                videoRef.current.play().catch(() => {});
+              }
+              setIsReconnecting(false);
+              console.log(`[VideoPlayer] QUIC 재연결 성공, 위치: ${currentPos.toFixed(1)}s`);
+            }
+          };
+          videoRef.current.addEventListener('canplay', handleCanPlay, { once: true });
+
+          // 에러 시 재연결 상태 해제 (다음 handleVideoError 호출됨)
+          videoRef.current.addEventListener('error', () => {
+            setIsReconnecting(false);
+          }, { once: true });
         }
       } else {
         console.warn('[VideoPlayer] QUIC 최대 재시도 초과, TCP로 폴백');
         setUseQuic(false);
         setQuicRetryCount(0);
+        setIsReconnecting(false);
       }
     } else {
       console.error('[VideoPlayer] 비디오 로드 실패:', e);
       setError('비디오를 재생할 수 없습니다.');
     }
-  };
+  }, [forceTcp, useQuic, quicRetryCount, sourceUrl]);
+
+  // QUIC 스트림 끊김 감지 이벤트 리스너 (별도 useEffect)
+  useEffect(() => {
+    const videoEl = videoRef.current;
+    if (!videoEl) return;
+
+    videoEl.addEventListener('stalled', handleStreamStall);
+    videoEl.addEventListener('waiting', handleStreamStall);
+    videoEl.addEventListener('playing', handlePlaying);
+
+    return () => {
+      videoEl.removeEventListener('stalled', handleStreamStall);
+      videoEl.removeEventListener('waiting', handleStreamStall);
+      videoEl.removeEventListener('playing', handlePlaying);
+      if (stallTimeoutRef.current) {
+        clearTimeout(stallTimeoutRef.current);
+      }
+    };
+  }, [handleStreamStall, handlePlaying]);
 
   // 볼륨 아이콘 결정
   const getVolumeIcon = () => {
@@ -591,6 +731,14 @@ const VideoPlayer = () => {
           cursor: 'pointer'
         }}
       />
+
+      {/* QUIC 재연결 중 표시 */}
+      {isReconnecting && (
+        <div className="reconnecting-overlay">
+          <div className="reconnecting-spinner"></div>
+          <span className="reconnecting-text">재연결 중...</span>
+        </div>
+      )}
 
       {/* 재생/일시정지/건너뛰기 아이콘 */}
       {showCenterIcon && (
