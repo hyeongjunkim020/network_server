@@ -156,8 +156,8 @@ const VideoList = () => {
             </button>
           </div>
 
-          {/* Progress Bar */}
-          {watchData && (
+          {/* Progress Bar - only show if > 0% */}
+          {progressPercent > 0 && (
             <div className="absolute bottom-0 left-0 right-0 h-1 bg-zinc-800">
               <div
                 className="h-full bg-[#ccff00] transition-all"
@@ -175,12 +175,12 @@ const VideoList = () => {
 
         {/* Card Content - Compact */}
         <div className="p-2 space-y-1">
-          <h3 className="text-white font-bold text-sm tracking-tight line-clamp-2 transition-colors duration-300 group-hover:text-[#ccff00]">
+          <h3 className="text-white font-medium text-sm tracking-tight line-clamp-2 transition-colors duration-300 group-hover:text-[#ccff00]">
             {video.title}
           </h3>
 
-          {/* Status Badge */}
-          {watchData && (
+          {/* Status Badge - only show if > 0% */}
+          {progressPercent > 0 && (
             <div className="pt-1">
               <span className="text-[10px] text-[#ccff00] uppercase tracking-wider font-bold">
                 시청 중 {Math.round(progressPercent)}%

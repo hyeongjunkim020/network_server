@@ -57,9 +57,11 @@ const Login = () => {
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-zinc-900 to-black noise-texture flex items-center justify-center px-4">
-      {/* Desktop: Split Screen Layout */}
-      <div className="w-full max-w-6xl grid md:grid-cols-2 gap-0 md:gap-16 items-center">
+    <div className="min-h-screen bg-gradient-to-b from-zinc-900 to-black noise-texture flex flex-col">
+      {/* Main Content */}
+      <div className="flex-1 flex items-center justify-center px-4">
+        {/* Desktop: Split Screen Layout */}
+        <div className="w-full max-w-6xl grid md:grid-cols-2 gap-0 md:gap-16 items-center">
 
         {/* Left: HOFLEX Branding - Digital Portal */}
         <div className="hidden md:block">
@@ -102,9 +104,6 @@ const Login = () => {
           {/* Login Form */}
           <form onSubmit={handleSubmit} className="space-y-8">
             <div>
-              <label htmlFor="username" className="block text-zinc-400 text-xs uppercase tracking-wider mb-3">
-                사용자명
-              </label>
               <input
                 type="text"
                 id="username"
@@ -113,17 +112,14 @@ const Login = () => {
                 onChange={handleChange}
                 required
                 minLength={3}
-                placeholder="사용자 아이디"
+                placeholder="아이디"
                 disabled={isLoading}
                 autoComplete="off"
-                className="input-neon w-full text-lg"
+                className="input-neon w-full text-lg focus:placeholder-transparent"
               />
             </div>
 
             <div>
-              <label htmlFor="password" className="block text-zinc-400 text-xs uppercase tracking-wider mb-3">
-                비밀번호
-              </label>
               <input
                 type="password"
                 id="password"
@@ -132,10 +128,10 @@ const Login = () => {
                 onChange={handleChange}
                 required
                 minLength={6}
-                placeholder="••••••••"
+                placeholder="비밀번호"
                 disabled={isLoading}
                 autoComplete="off"
-                className="input-neon w-full text-lg"
+                className="input-neon w-full text-lg focus:placeholder-transparent"
               />
             </div>
 
@@ -147,14 +143,24 @@ const Login = () => {
 
             <button
               type="submit"
-              className="btn-neon w-full text-xl uppercase tracking-wider"
-              disabled={isLoading}
+              className={`w-full text-xl uppercase tracking-wider px-8 py-4 font-bold transition-all duration-300 ${
+                formData.username && formData.password
+                  ? 'bg-[#ccff00] text-black hover:shadow-[0_0_30px_rgba(204,255,0,0.5)] hover:scale-105'
+                  : 'bg-zinc-800 text-zinc-500 cursor-not-allowed'
+              }`}
+              disabled={isLoading || !formData.username || !formData.password}
             >
               {isLoading ? '접속 중...' : '로그인'}
             </button>
 
           </form>
         </div>
+        </div>
+      </div>
+
+      {/* Footer */}
+      <div className="py-4 text-center">
+        <p className="text-zinc-600 text-xs">© 2025 hoflex. All rights reserved.</p>
       </div>
     </div>
   );
