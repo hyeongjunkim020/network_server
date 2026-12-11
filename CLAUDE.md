@@ -120,7 +120,7 @@ NAS: /volume1/docker/hoflix/certs/quic/
 로컬 개발 머신
     ↓ docker buildx build --platform linux/amd64
 Docker Hub (myosotis0504/hoflix-backend, myosotis0504/hoflix-frontend)
-    ↓ SSH (NAS)
+    ↓ SSH
 Synology NAS
     ↓ docker compose -f docker-compose.prod.yml pull && up -d
 컨테이너 실행 (ott-backend, ott-frontend)

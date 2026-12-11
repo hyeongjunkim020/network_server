@@ -7,7 +7,6 @@ QUIC/HTTP3 기반 OTT 스트리밍 서버 프로젝트입니다.
 - [빠른 시작](#빠른-시작)
 - [Docker로 빌드 및 실행](#docker로-빌드-및-실행)
 - [프론트엔드 개발 모드](#프론트엔드-개발-모드)
-- [배포된 서비스로 테스트](#배포된-서비스로-테스트)
 - [QUIC/HTTP3 테스트](#quichttp3-테스트-로컬)
 - [접속 URL 정리](#접속-url-정리)
 - [트러블슈팅](#트러블슈팅)
@@ -16,7 +15,16 @@ QUIC/HTTP3 기반 OTT 스트리밍 서버 프로젝트입니다.
 
 ## 빠른 시작
 
-Docker와 Docker Compose가 설치되어 있다면, 한 줄 명령어로 전체 스택을 실행할 수 있습니다:
+처음 한 번은 설정 파일과 DB, 로컬 인증서를 만듭니다. 이 세 가지는 비밀값이 들어가므로 저장소에 넣지 않습니다.
+
+```bash
+cp .env.example .env                                            # JWT_SECRET 은 비워 두면 처음 실행 때 만들어짐
+sqlite3 data/ott_streaming.db < backend/scripts/schema.sql      # 기본 관리자 admin / admin123 (바로 바꾸세요)
+mkcert -install && mkcert -cert-file certs/quic/local/server.crt -key-file certs/quic/local/server.key localhost 127.0.0.1 ::1
+cp certs/quic/local/server.crt certs/quic/local/ECC-fullchain.pem && cp certs/quic/local/server.key certs/quic/local/ECC-privkey.pem
+```
+
+그다음 Docker와 Docker Compose가 설치되어 있다면, 한 줄 명령어로 전체 스택을 실행할 수 있습니다:
 
 ```bash
 docker-compose up --build
@@ -111,34 +119,13 @@ VITE_API_URL=https://your-server-domain.com
 
 ---
 
-## 배포된 서비스로 테스트
-
-로컬 환경 설정이 번거롭거나 **동시접속 테스트**가 필요하다면, 현재 배포 중인 서비스를 이용하세요.
-
-### 접속 주소
-
-https://hoflex.hibiscus.biz
-
-### 테스트 계정
-
-| 역할 |     아이디   | 비밀번호 |
-|------|-----------|----------
-| 관리자 | admin  | admin123
-| 일반 사용자 | test1 | demo-pass 
-| 일반 사용자 | test2 | demo-pass 
-| ... | test{N} | demo-pass 
-
-> 일반 사용자 계정은 `test1` ~ `test{N}` 형식으로 동일한 비밀번호를 사용합니다.
-
----
-
 ## QUIC/HTTP3 테스트 (로컬)
 
 QUIC 프로토콜로 영상 스트리밍을 테스트하려면 추가 설정이 필요합니다.
 
 ### 1단계: 인증서 시스템 설치 (선택)
 
-프로젝트에 로컬 개발용 인증서가 이미 포함되어 있습니다 (`certs/quic/local/server.crt`).
+로컬 개발용 인증서는 "빠른 시작"에서 mkcert로 만든 `certs/quic/local/server.crt` 입니다.
 
 QUIC 스크립트 사용 시 인증서 검증을 우회하므로 이 단계는 **선택사항**입니다.
 브라우저 경고 없이 사용하려면 인증서를 시스템에 신뢰 등록하세요.

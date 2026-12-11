@@ -27,7 +27,8 @@ CMakeCache.txt
 mysql_data/
 *.sql.backup
 
-# SQLite database files (temp files only - main .db is tracked for easy setup)
+# SQLite database files (만들어 쓰는 파일이라 올리지 않음: README 빠른 시작 참고)
+data/*.db
 data/*.db-shm
 data/*.db-wal
 
@@ -94,3 +95,12 @@ scripts/deploy-frontend.sh
 # QUIC 게이트웨이 배포 스크립트 (서버별 설정 포함)
 scripts/deploy-quic-gateway.sh
 frontend/dist/
+
+# 비밀값·개인 설정 (올리지 않음)
+.env
+**/.env
+!.env.example
+certs/**/*.key
+certs/**/*.pem
+certs/**/*.crt
+.claude/settings.local.json
